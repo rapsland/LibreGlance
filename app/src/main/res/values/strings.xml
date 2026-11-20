@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LibreGlance</string>
+    <string name="widget_compact_label">LibreGlance Kompakt</string>
+    <string name="widget_graph_label">LibreGlance Verlauf (3h)</string>
+    <string name="widget_senior_label">LibreGlance Riesen-Zahl</string>
+    <string name="widget_compact_desc">Blutzucker, Trendpfeil, Delta und Alter direkt auf dem Startbildschirm.</string>
+    <string name="widget_graph_desc">Blutzuckerwert mit 3-Stunden-Kurve und Zielbereich.</string>
+    <string name="widget_senior_desc">Extra großer Blutzuckerwert ohne Einheit – ideal für optimale Lesbarkeit.</string>
+    <string name="channel_live_name">Live-Blutzucker (Statusleiste)</string>
+    <string name="channel_live_desc">Stille Live-Anzeige nur auf dem Handy. Wird nicht an die Redmi Watch 5 weitergeleitet.</string>
+    <string name="channel_alarm_name">Blutzucker-Alarme (Handy &amp; Redmi Watch 5)</string>
+    <string name="channel_alarm_desc">Wichtige Hypo-, Hyper- und Signalverlust-Alarme für Handy und Redmi Watch 5 (via Mi Fitness).</string>
+    <string name="channel_watch_push_name">Redmi Watch 5 Wert-Push</string>
+    <string name="channel_watch_push_desc">Optionaler manueller oder periodischer Blutzucker-Status an die Redmi Watch 5.</string>
+</resources>
