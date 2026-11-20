@@ -110,6 +110,7 @@ class GlucoseStore(context: Context) {
             putInt(KEY_LOW_SND_SEC, a.lowSoundSeconds.coerceIn(0, 30))
             putInt(KEY_HIGH_VIB_SEC, a.highVibrateSeconds.coerceIn(0, 30))
             putInt(KEY_HIGH_SND_SEC, a.highSoundSeconds.coerceIn(0, 30))
+            putBoolean(KEY_PHONE_ALARM_ENABLED, a.phoneAlarmEnabled)
 
             if (credentialsChanged) {
                 remove(KEY_TOKEN)
@@ -296,7 +297,8 @@ class GlucoseStore(context: Context) {
                 lowVibrateSeconds = prefs.getInt(KEY_LOW_VIB_SEC, 10).coerceIn(0, 30),
                 lowSoundSeconds = prefs.getInt(KEY_LOW_SND_SEC, 5).coerceIn(0, 30),
                 highVibrateSeconds = prefs.getInt(KEY_HIGH_VIB_SEC, 10).coerceIn(0, 30),
-                highSoundSeconds = prefs.getInt(KEY_HIGH_SND_SEC, 0).coerceIn(0, 30)
+                highSoundSeconds = prefs.getInt(KEY_HIGH_SND_SEC, 0).coerceIn(0, 30),
+                phoneAlarmEnabled = prefs.getBoolean(KEY_PHONE_ALARM_ENABLED, false)
             )
         )
 
@@ -386,6 +388,7 @@ class GlucoseStore(context: Context) {
         private const val KEY_LOW_SND_SEC = "alarm_low_snd_sec"
         private const val KEY_HIGH_VIB_SEC = "alarm_high_vib_sec"
         private const val KEY_HIGH_SND_SEC = "alarm_high_snd_sec"
+        private const val KEY_PHONE_ALARM_ENABLED = "alarm_phone_enabled"
 
         private const val KEY_LAST_MGDL = "last_mgdl"
         private const val KEY_LAST_TS = "last_ts"

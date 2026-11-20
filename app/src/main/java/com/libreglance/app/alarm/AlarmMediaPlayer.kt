@@ -14,15 +14,18 @@ import com.libreglance.app.model.AlarmThresholds
 import com.libreglance.app.model.AlarmType
 
 /**
- * Plays exact configurable vibration (e.g. 10s) and alarm sound (e.g. 5s for LOW, 0s for HIGH)
- * on the Android phone independently of Android's fixed notification channel chime.
+ * Coordinates Watch vibration pulse repeats (re-posting fresh BLE notifications every 2.5s
+ * so Redmi Watch 5 vibrates for ~10s instead of a single 1s buzz) and optional phone sound/vibration.
  */
 object AlarmMediaPlayer {
+    const val WATCH_PULSE_INTERVAL_MS = 2500L
+
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private var activeRingtone: Ringtone? = null
     private var activeVibrator: Vibrator? = null
     private var stopSoundRunnable: Runnable? = null
     private var stopVibrateRunnable: Runnable? = null
+    private val pendingPulseRunnables = mutableListOf<Runnable>()
 
     fun durationsFor(alarmType: AlarmType, thresholds: AlarmThresholds): Pair<Int, Int> {
         return when (alarmType) {
@@ -36,9 +39,43 @@ object AlarmMediaPlayer {
         }
     }
 
+    /**
+     * Calculates how many total notification pulses to send to Redmi Watch 5
+     * (1 pulse every 2.5s) to sustain vibration for approximately `vibrateSeconds`.
+     */
+    fun watchPulseCountFor(vibrateSeconds: Int): Int {
+        if (vibrateSeconds <= 2) return 1
+        return ((vibrateSeconds + 2) / 2.5).toInt().coerceIn(1, 10)
+    }
+
+    @Synchronized
+    fun scheduleWatchPulses(
+        vibrateSeconds: Int,
+        emitPulse: () -> Unit
+    ) {
+        cancelWatchPulses()
+        val totalPulses = watchPulseCountFor(vibrateSeconds)
+        // Pulse #1 was already posted immediately; schedule remaining pulses every 2.5s
+        for (i in 1 until totalPulses) {
+            val task = Runnable {
+                emitPulse()
+            }
+            pendingPulseRunnables.add(task)
+            mainHandler.postDelayed(task, i * WATCH_PULSE_INTERVAL_MS)
+        }
+    }
+
+    @Synchronized
+    fun cancelWatchPulses() {
+        pendingPulseRunnables.forEach { mainHandler.removeCallbacks(it) }
+        pendingPulseRunnables.clear()
+    }
+
     @Synchronized
     fun playForAlarm(context: Context, alarmType: AlarmType, thresholds: AlarmThresholds) {
-        stop()
+        stopPhoneMedia()
+        if (!thresholds.phoneAlarmEnabled) return
+
         val (vibrateSec, soundSec) = durationsFor(alarmType, thresholds)
         val appCtx = context.applicationContext
 
@@ -52,6 +89,12 @@ object AlarmMediaPlayer {
 
     @Synchronized
     fun stop() {
+        cancelWatchPulses()
+        stopPhoneMedia()
+    }
+
+    @Synchronized
+    private fun stopPhoneMedia() {
         stopSoundRunnable?.let { mainHandler.removeCallbacks(it) }
         stopVibrateRunnable?.let { mainHandler.removeCallbacks(it) }
         stopSoundRunnable = null
@@ -82,7 +125,6 @@ object AlarmMediaPlayer {
             if (!vibrator.hasVibrator()) return
             activeVibrator = vibrator
 
-            // Strong rhythmic pattern: 700ms vibrate + 300ms pause = 1s per cycle, repeated for exact `seconds`
             val pattern = LongArray(seconds * 2 + 1)
             pattern[0] = 0L
             for (i in 0 until seconds) {

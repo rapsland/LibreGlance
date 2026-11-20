@@ -134,8 +134,11 @@ class AlarmEvaluatorTest {
         // Low: 10s vibration + 5s sound
         assertEquals(10 to 5, AlarmMediaPlayer.durationsFor(AlarmType.LOW, defaults))
         assertEquals(10 to 5, AlarmMediaPlayer.durationsFor(AlarmType.VERY_LOW, defaults))
-        // High: 10s vibration + 0s (no sound)
+        // High: 10s vibration + 0s (no sound), phone alarm disabled by default
         assertEquals(10 to 0, AlarmMediaPlayer.durationsFor(AlarmType.HIGH, defaults))
         assertEquals(10 to 0, AlarmMediaPlayer.durationsFor(AlarmType.VERY_HIGH, defaults))
+        assertFalse(defaults.phoneAlarmEnabled)
+        assertEquals(4, AlarmMediaPlayer.watchPulseCountFor(10))
+        assertEquals(1, AlarmMediaPlayer.watchPulseCountFor(2))
     }
 }

@@ -185,80 +185,87 @@ object NotificationHelper {
             accentColorArgb = badgeColor
         )
 
-        // Cancel previous alarm ID and use a fresh ID so Xiaomi Mi Fitness always pushes & vibrates Redmi Watch 5
-        if (lastAlarmNotificationId > 0) {
-            nm.cancel(lastAlarmNotificationId)
+        val appCtx = context.applicationContext
+        val emitSingleAlarmNotification = {
+            if (lastAlarmNotificationId > 0) {
+                nm.cancel(lastAlarmNotificationId)
+            }
+            val notifId = alarmNotificationSeq.incrementAndGet()
+            lastAlarmNotificationId = notifId
+
+            val openAppIntent = PendingIntent.getActivity(
+                appCtx,
+                notifId,
+                Intent(appCtx, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            val snooze15 = PendingIntent.getBroadcast(
+                appCtx,
+                notifId + 10000,
+                Intent(appCtx, AlarmActionReceiver::class.java).apply {
+                    action = AlarmActionReceiver.ACTION_SNOOZE
+                    putExtra(AlarmActionReceiver.EXTRA_SNOOZE_MIN, 15)
+                    putExtra(AlarmActionReceiver.EXTRA_NOTIF_ID, notifId)
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            val snooze30 = PendingIntent.getBroadcast(
+                appCtx,
+                notifId + 20000,
+                Intent(appCtx, AlarmActionReceiver::class.java).apply {
+                    action = AlarmActionReceiver.ACTION_SNOOZE
+                    putExtra(AlarmActionReceiver.EXTRA_SNOOZE_MIN, 30)
+                    putExtra(AlarmActionReceiver.EXTRA_NOTIF_ID, notifId)
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            val dismiss = PendingIntent.getBroadcast(
+                appCtx,
+                notifId + 30000,
+                Intent(appCtx, AlarmActionReceiver::class.java).apply {
+                    action = AlarmActionReceiver.ACTION_DISMISS
+                    putExtra(AlarmActionReceiver.EXTRA_NOTIF_ID, notifId)
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            val notification = NotificationCompat.Builder(appCtx, CHANNEL_ALARM)
+                .setSmallIcon(R.drawable.ic_glucose_status)
+                .setLargeIcon(largeBadge)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
+                .setOngoing(false)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
+                .setLocalOnly(!state.config.alarms.watchForwardingEnabled)
+                .setContentIntent(openAppIntent)
+                .addAction(0, "15 Min Pause", snooze15)
+                .addAction(0, "30 Min Pause", snooze30)
+                .addAction(0, "OK", dismiss)
+                .build()
+
+            nm.notify(notifId, notification)
         }
-        val notifId = alarmNotificationSeq.incrementAndGet()
-        lastAlarmNotificationId = notifId
 
-        val openAppIntent = PendingIntent.getActivity(
-            context,
-            notifId,
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val snooze15 = PendingIntent.getBroadcast(
-            context,
-            notifId + 10000,
-            Intent(context, AlarmActionReceiver::class.java).apply {
-                action = AlarmActionReceiver.ACTION_SNOOZE
-                putExtra(AlarmActionReceiver.EXTRA_SNOOZE_MIN, 15)
-                putExtra(AlarmActionReceiver.EXTRA_NOTIF_ID, notifId)
-            },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val snooze30 = PendingIntent.getBroadcast(
-            context,
-            notifId + 20000,
-            Intent(context, AlarmActionReceiver::class.java).apply {
-                action = AlarmActionReceiver.ACTION_SNOOZE
-                putExtra(AlarmActionReceiver.EXTRA_SNOOZE_MIN, 30)
-                putExtra(AlarmActionReceiver.EXTRA_NOTIF_ID, notifId)
-            },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val dismiss = PendingIntent.getBroadcast(
-            context,
-            notifId + 30000,
-            Intent(context, AlarmActionReceiver::class.java).apply {
-                action = AlarmActionReceiver.ACTION_DISMISS
-                putExtra(AlarmActionReceiver.EXTRA_NOTIF_ID, notifId)
-            },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        // IMPORTANT for Redmi Watch 5 / Mi Fitness:
-        // - Clean value-only title & body without unit for elderly readability
-        // - CATEGORY_MESSAGE (so Mi Fitness NotifySyncService never filters it out)
-        // - setOngoing(false), setLocalOnly(!watchForwardingEnabled), setOnlyAlertOnce(false)
-        val notification = NotificationCompat.Builder(context, CHANNEL_ALARM)
-            .setSmallIcon(R.drawable.ic_glucose_status)
-            .setLargeIcon(largeBadge)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setWhen(System.currentTimeMillis())
-            .setShowWhen(true)
-            .setOngoing(false)
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(false)
-            .setLocalOnly(!state.config.alarms.watchForwardingEnabled)
-            .setContentIntent(openAppIntent)
-            .addAction(0, "15 Min Pause", snooze15)
-            .addAction(0, "30 Min Pause", snooze30)
-            .addAction(0, "OK", dismiss)
-            .build()
-
-        nm.notify(notifId, notification)
-        AlarmMediaPlayer.playForAlarm(context, alarmType, state.config.alarms)
+        // Send immediate first pulse, then repeat every 2.5s so Redmi Watch 5 vibrates for ~vibrateSec
+        emitSingleAlarmNotification()
+        val (vibrateSec, _) = AlarmMediaPlayer.durationsFor(alarmType, state.config.alarms)
+        if (state.config.alarms.watchForwardingEnabled && vibrateSec > 2) {
+            AlarmMediaPlayer.scheduleWatchPulses(vibrateSec, emitSingleAlarmNotification)
+        } else {
+            AlarmMediaPlayer.cancelWatchPulses()
+        }
+        AlarmMediaPlayer.playForAlarm(appCtx, alarmType, state.config.alarms)
     }
 
     /**

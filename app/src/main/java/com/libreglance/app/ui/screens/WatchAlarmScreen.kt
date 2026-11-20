@@ -320,7 +320,7 @@ fun WatchAlarmScreen(
             }
         }
 
-        // Vibration & Sound Durations (Low vs High)
+        // Watch Vibration Pulses & Optional Phone Sound/Vibration
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -333,51 +333,60 @@ fun WatchAlarmScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Vibration & Ton (Handy-Alarme)",
+                    text = "Watch-Vibration (Impulse) & Handy-Ton",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Getrennte Dauer für niedrige und hohe Werte (0 Sek = Aus). Auf der Watch wird wie gewohnt Wert + NIEDRIG / HOCH angezeigt.",
+                    text = "Sendet alle 2,5 Sek. einen frischen Alarm-Impuls an die Redmi Watch 5, damit die Uhr ca. 10 Sek. lang vibriert. Hinweis: HyperOS erlaubt Apps über Mi Fitness leider keinen getrennten Watch-Ton (nur Watch-Systemeinstellung).",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )
 
                 ThresholdSlider(
-                    label = "Niedrig – Vibration",
-                    valueText = if (alarms.lowVibrateSeconds == 0) "Aus" else "${alarms.lowVibrateSeconds} Sek",
+                    label = "Niedrig – Watch-Vibration",
+                    valueText = "${alarms.lowVibrateSeconds} Sek (${com.libreglance.app.alarm.AlarmMediaPlayer.watchPulseCountFor(alarms.lowVibrateSeconds)}× Impuls)",
                     value = alarms.lowVibrateSeconds.toFloat(),
-                    range = 0f..30f,
+                    range = 2f..25f,
                     accent = GlucoseRed,
                     onValueChange = { v -> onUpdateAlarms { it.copy(lowVibrateSeconds = v.roundToInt()) } }
                 )
 
                 ThresholdSlider(
-                    label = "Niedrig – Alarmton",
-                    valueText = if (alarms.lowSoundSeconds == 0) "Kein Ton" else "${alarms.lowSoundSeconds} Sek",
-                    value = alarms.lowSoundSeconds.toFloat(),
-                    range = 0f..30f,
-                    accent = GlucoseRed,
-                    onValueChange = { v -> onUpdateAlarms { it.copy(lowSoundSeconds = v.roundToInt()) } }
-                )
-
-                ThresholdSlider(
-                    label = "Hoch – Vibration",
-                    valueText = if (alarms.highVibrateSeconds == 0) "Aus" else "${alarms.highVibrateSeconds} Sek",
+                    label = "Hoch – Watch-Vibration",
+                    valueText = "${alarms.highVibrateSeconds} Sek (${com.libreglance.app.alarm.AlarmMediaPlayer.watchPulseCountFor(alarms.highVibrateSeconds)}× Impuls)",
                     value = alarms.highVibrateSeconds.toFloat(),
-                    range = 0f..30f,
+                    range = 2f..25f,
                     accent = GlucoseAmber,
                     onValueChange = { v -> onUpdateAlarms { it.copy(highVibrateSeconds = v.roundToInt()) } }
                 )
 
-                ThresholdSlider(
-                    label = "Hoch – Alarmton",
-                    valueText = if (alarms.highSoundSeconds == 0) "Kein Ton" else "${alarms.highSoundSeconds} Sek",
-                    value = alarms.highSoundSeconds.toFloat(),
-                    range = 0f..30f,
-                    accent = GlucoseAmber,
-                    onValueChange = { v -> onUpdateAlarms { it.copy(highSoundSeconds = v.roundToInt()) } }
+                ToggleRow(
+                    title = "Zusätzlich am Handy vibrieren & klingeln",
+                    subtitle = "Standardmäßig AUS, damit nur die Redmi Watch 5 vibriert.",
+                    checked = alarms.phoneAlarmEnabled,
+                    onCheckedChange = { enabled -> onUpdateAlarms { it.copy(phoneAlarmEnabled = enabled) } }
                 )
+
+                if (alarms.phoneAlarmEnabled) {
+                    ThresholdSlider(
+                        label = "Niedrig – Handy-Alarmton",
+                        valueText = if (alarms.lowSoundSeconds == 0) "Kein Ton" else "${alarms.lowSoundSeconds} Sek",
+                        value = alarms.lowSoundSeconds.toFloat(),
+                        range = 0f..30f,
+                        accent = GlucoseRed,
+                        onValueChange = { v -> onUpdateAlarms { it.copy(lowSoundSeconds = v.roundToInt()) } }
+                    )
+
+                    ThresholdSlider(
+                        label = "Hoch – Handy-Alarmton",
+                        valueText = if (alarms.highSoundSeconds == 0) "Kein Ton" else "${alarms.highSoundSeconds} Sek",
+                        value = alarms.highSoundSeconds.toFloat(),
+                        range = 0f..30f,
+                        accent = GlucoseAmber,
+                        onValueChange = { v -> onUpdateAlarms { it.copy(highSoundSeconds = v.roundToInt()) } }
+                    )
+                }
             }
         }
 

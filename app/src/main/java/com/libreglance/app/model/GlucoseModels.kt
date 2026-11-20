@@ -147,7 +147,8 @@ data class AlarmThresholds(
     val lowVibrateSeconds: Int = 10,
     val lowSoundSeconds: Int = 5,
     val highVibrateSeconds: Int = 10,
-    val highSoundSeconds: Int = 0
+    val highSoundSeconds: Int = 0,
+    val phoneAlarmEnabled: Boolean = false
 )
 
 enum class ConnectionState {

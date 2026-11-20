@@ -2,6 +2,12 @@
 
 Alle wichtigen Änderungen an **LibreGlance** werden in dieser Datei dokumentiert.
 
+## [1.1.0] - 2026-11-20
+
+### Geändert
+- **Redmi Watch 5 Vibrations-Impulse (~10 Sek.)**: Statt am Handy zu vibrieren, sendet LibreGlance jetzt wiederholte Alarm-Impulse im 2,5-Sekunden-Takt an Mi Fitness (Standard: `10 Sek.` = 4 Impulse für Niedrig & Hoch, frei einstellbar `2–25 Sek.`), sodass die **Redmi Watch 5** spürbar lange vibriert.
+- **Handy-Vibration & -Ton standardmäßig AUS**: Über den neuen Schalter *„Zusätzlich am Handy vibrieren & klingeln“* optional zuschaltbar.
+
 ## [1.0.0] - 2026-11-20
 
 ### Neu
