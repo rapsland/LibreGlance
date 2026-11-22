@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,11 +24,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,11 +43,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.libreglance.app.model.AppState
+import com.libreglance.app.model.ChartTimeScale
 import com.libreglance.app.model.ConnectionState
 import com.libreglance.app.ui.theme.AccentCyan
 import com.libreglance.app.ui.theme.GlucoseAmber
@@ -55,6 +64,7 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(
     state: AppState,
@@ -62,9 +72,10 @@ fun DashboardScreen(
     onToggleService: (Boolean) -> Unit,
     onToggleSnooze: () -> Unit,
     onPushToWatch: () -> Unit,
-    onPinCompactWidget: () -> Unit,
-    onPinGraphWidget: () -> Unit,
-    onPinSeniorWidget: () -> Unit,
+    onSelectPatient: (String) -> Unit,
+    onPinCompactWidget: (String?) -> Unit,
+    onPinGraphWidget: (String?) -> Unit,
+    onPinSeniorWidget: (String?) -> Unit,
     onStartDemo: () -> Unit,
     onOpenSetup: () -> Unit
 ) {
@@ -72,6 +83,7 @@ fun DashboardScreen(
     val unit = state.config.unit
     val valueColor = Color(state.classifyColorArgb())
     val timeFmt = SimpleDateFormat("HH:mm", Locale.GERMANY)
+    var widgetPinPatientId by remember(state.config.patientId) { mutableStateOf(state.config.patientId) }
 
     Column(
         modifier = Modifier
@@ -113,6 +125,25 @@ fun DashboardScreen(
                     style = MaterialTheme.typography.labelMedium,
                     color = AccentCyan
                 )
+            }
+        }
+
+        // Quick Person Switcher when multiple LibreLinkUp sensors/persons exist
+        if (state.patients.size > 1) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                state.patients.forEach { p ->
+                    val snap = state.patientSnapshots[p.id]
+                    val valSuffix = snap?.latestReading?.let { " · ${unit.formatValue(it.mgDl)}" }.orEmpty()
+                    FilterChip(
+                        selected = state.config.patientId == p.id,
+                        onClick = { onSelectPatient(p.id) },
+                        label = { Text("${p.displayName}$valSuffix") }
+                    )
+                }
             }
         }
 
@@ -205,15 +236,15 @@ fun DashboardScreen(
 
                 Spacer(Modifier.height(16.dp))
 
-                // 3-hour Sparkline Canvas
+                // 24-hour Sparkline Canvas with 3-hour time axis
                 GlucoseTrendChart(
                     state = state,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(145.dp)
+                        .height(168.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(SurfaceElevated)
-                        .padding(10.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
                 )
 
                 Spacer(Modifier.height(14.dp))
@@ -305,12 +336,37 @@ fun DashboardScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Füge das Widget direkt auf deinen Startbildschirm hinzu, um den Wert jederzeit sofort abzulesen.",
+                    text = "Du kannst für jede Person / jeden Sensor ein eigenes Widget platzieren – der Name steht oben in kleiner Schrift im Widget.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )
+                if (state.patients.size > 1) {
+                    Text(
+                        text = "Quelle für neues Widget:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AccentCyan
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = widgetPinPatientId.isBlank(),
+                            onClick = { widgetPinPatientId = "" },
+                            label = { Text("Aktiv (Auto)") }
+                        )
+                        state.patients.forEach { p ->
+                            FilterChip(
+                                selected = widgetPinPatientId == p.id,
+                                onClick = { widgetPinPatientId = p.id },
+                                label = { Text(p.displayName) }
+                            )
+                        }
+                    }
+                }
                 Button(
-                    onClick = onPinSeniorWidget,
+                    onClick = { onPinSeniorWidget(widgetPinPatientId.ifBlank { null }) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Riesen-Zahl Widget (Extra groß, ohne Einheit)")
@@ -320,13 +376,13 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilledTonalButton(
-                        onClick = onPinCompactWidget,
+                        onClick = { onPinCompactWidget(widgetPinPatientId.ifBlank { null }) },
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Kompakt (2×1)")
                     }
                     FilledTonalButton(
-                        onClick = onPinGraphWidget,
+                        onClick = { onPinGraphWidget(widgetPinPatientId.ifBlank { null }) },
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Verlauf (4×2)")
@@ -336,7 +392,7 @@ fun DashboardScreen(
         }
 
         // Onboarding / Demo Helper Card if not connected yet
-        if (state.config.email.isBlank()) {
+        if (state.config.effectiveAccounts().isEmpty()) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
@@ -354,7 +410,7 @@ fun DashboardScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Verbinde dein LibreLinkUp-Konto für echte Libre 3 Live-Daten oder lade Demo-Daten, um Widget und Redmi Watch 5 Alarme sofort zu testen.",
+                        text = "Verbinde dein LibreLinkUp-Konto für echte Libre 3 Live-Daten oder lade Demo-Daten, um Widget und Smartwatch-Alarme sofort zu testen.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted
                     )
@@ -390,7 +446,7 @@ private fun GlucoseTrendChart(
     modifier: Modifier = Modifier
 ) {
     val now = System.currentTimeMillis()
-    val windowMs = 3L * 60L * 60L * 1000L
+    val windowMs = ChartTimeScale.WINDOW_24H_MS
     val startMs = now - windowMs
     val points = state.history.filter { it.timestampMs >= startMs }.sortedBy { it.timestampMs }
     val thresholds = state.config.alarms
@@ -398,7 +454,7 @@ private fun GlucoseTrendChart(
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         if (points.isEmpty()) {
             Text(
-                text = "3-Stunden-Verlauf erscheint nach dem ersten Abruf",
+                text = "24-Stunden-Verlauf erscheint nach dem ersten Abruf",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextMuted
             )
@@ -406,12 +462,14 @@ private fun GlucoseTrendChart(
         }
 
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val axisBottomPad = 20.dp.toPx()
+            val chartH = (size.height - axisBottomPad).coerceAtLeast(40f)
             val minVal = min(50f, (points.minOf { it.mgDl }).toFloat() - 10f)
             val maxVal = max(240f, (points.maxOf { it.mgDl }).toFloat() + 15f)
 
             fun yFor(v: Float): Float {
                 val r = ((v - minVal) / (maxVal - minVal)).coerceIn(0f, 1f)
-                return size.height * (1f - r)
+                return chartH * (1f - r)
             }
 
             fun xFor(ts: Long): Float {
@@ -428,6 +486,42 @@ private fun GlucoseTrendChart(
                 topLeft = Offset(0f, yHigh),
                 size = androidx.compose.ui.geometry.Size(size.width, (yLow - yHigh).coerceAtLeast(1f))
             )
+
+            // 3-hour vertical grid lines + time labels
+            val ticks = ChartTimeScale.computeThreeHourTicks(startMs, now)
+            val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF94A3B8.toInt()
+                textSize = 10.sp.toPx()
+                textAlign = android.graphics.Paint.Align.CENTER
+            }
+            val edgeMargin = 16.dp.toPx()
+            val minLabelGap = 36.dp.toPx()
+            var lastLabelX = Float.NEGATIVE_INFINITY
+            drawLine(
+                color = TextMuted.copy(alpha = 0.3f),
+                start = Offset(0f, chartH),
+                end = Offset(size.width, chartH),
+                strokeWidth = 1.5f
+            )
+            for (tickMs in ticks) {
+                val tx = xFor(tickMs)
+                drawLine(
+                    color = TextMuted.copy(alpha = 0.18f),
+                    start = Offset(tx, 0f),
+                    end = Offset(tx, chartH + 3.dp.toPx()),
+                    strokeWidth = 1.5f
+                )
+                val lx = tx.coerceIn(edgeMargin, size.width - edgeMargin)
+                if (lx - lastLabelX >= minLabelGap) {
+                    drawContext.canvas.nativeCanvas.drawText(
+                        ChartTimeScale.formatTickHour(tickMs),
+                        lx,
+                        size.height - 2.dp.toPx(),
+                        labelPaint
+                    )
+                    lastLabelX = lx
+                }
+            }
 
             val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
             drawLine(
@@ -446,28 +540,40 @@ private fun GlucoseTrendChart(
             )
 
             val path = Path()
+            var prevTs = Long.MIN_VALUE
             points.forEachIndexed { i, pt ->
                 val x = xFor(pt.timestampMs)
                 val y = yFor(pt.mgDl.toFloat())
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                if (i == 0 || (pt.timestampMs - prevTs) > ChartTimeScale.GAP_BREAK_MS) {
+                    path.moveTo(x, y)
+                } else {
+                    path.lineTo(x, y)
+                }
+                prevTs = pt.timestampMs
             }
             drawPath(
                 path = path,
                 color = AccentCyan,
-                style = Stroke(width = 5f, cap = StrokeCap.Round)
+                style = Stroke(width = 4.5f, cap = StrokeCap.Round)
             )
 
+            var lastDotX = Float.NEGATIVE_INFINITY
+            val minDotGap = 6.dp.toPx()
             points.forEachIndexed { idx, pt ->
+                val x = xFor(pt.timestampMs)
+                val isLast = idx == points.lastIndex
+                if (!isLast && (x - lastDotX) < minDotGap) return@forEachIndexed
+                lastDotX = x
                 val ptColor = when {
                     pt.mgDl <= thresholds.veryLowMgDl || pt.mgDl >= thresholds.veryHighMgDl -> GlucoseRed
                     pt.mgDl <= thresholds.lowMgDl || pt.mgDl >= thresholds.highMgDl -> GlucoseAmber
                     else -> GlucoseGreen
                 }
-                val radius = if (idx == points.lastIndex) 9f else 4.5f
+                val radius = if (isLast) 8f else 3.5f
                 drawCircle(
                     color = ptColor,
                     radius = radius,
-                    center = Offset(xFor(pt.timestampMs), yFor(pt.mgDl.toFloat()))
+                    center = Offset(x, yFor(pt.mgDl.toFloat()))
                 )
             }
         }

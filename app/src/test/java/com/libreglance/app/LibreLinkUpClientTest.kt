@@ -223,4 +223,52 @@ class LibreLinkUpClientTest {
         assertEquals("final-tok", ok.session.token)
         assertEquals(95, ok.latestReading.mgDl)
     }
+
+    @Test
+    fun fetchesAllPatientsForMultiPersonWidgets() {
+        val fakeTransport = object : LibreLinkUpClient.HttpTransport {
+            override fun request(
+                method: String,
+                url: String,
+                headers: Map<String, String>,
+                body: String?
+            ): LibreLinkUpClient.HttpResult {
+                return when {
+                    url.endsWith("/llu/auth/login") -> LibreLinkUpClient.HttpResult(
+                        200,
+                        """{"status":0,"data":{"user":{"id":"u-multi"},"authTicket":{"token":"tok-m","expires":1999999999}}}"""
+                    )
+                    url.endsWith("/llu/connections") -> LibreLinkUpClient.HttpResult(
+                        200,
+                        """{"status":0,"data":[{"patientId":"p-mama","firstName":"Mama","lastName":""},{"patientId":"p-papa","firstName":"Papa","lastName":""}]}"""
+                    )
+                    url.endsWith("/llu/connections/p-mama/graph") -> LibreLinkUpClient.HttpResult(
+                        200,
+                        """{"status":0,"data":{"connection":{"glucoseMeasurement":{"FactoryTimestamp":"11/10/2026 3:45:00 PM","ValueInMgPerDl":112,"TrendArrow":3}},"graphData":[]}}"""
+                    )
+                    url.endsWith("/llu/connections/p-papa/graph") -> LibreLinkUpClient.HttpResult(
+                        200,
+                        """{"status":0,"data":{"connection":{"glucoseMeasurement":{"FactoryTimestamp":"11/10/2026 3:45:00 PM","ValueInMgPerDl":208,"TrendArrow":4}},"graphData":[]}}"""
+                    )
+                    else -> LibreLinkUpClient.HttpResult(404, "{}")
+                }
+            }
+        }
+
+        val client = LibreLinkUpClient(fakeTransport)
+        val outcome = client.fetchLatest(
+            email = "family@example.com",
+            password = "pw",
+            initialSession = LibreLinkUpClient.SessionState(),
+            preferredPatientId = "p-mama"
+        )
+
+        assertTrue(outcome is LibreLinkUpClient.FetchOutcome.Success)
+        val ok = outcome as LibreLinkUpClient.FetchOutcome.Success
+        assertEquals(2, ok.patients.size)
+        assertEquals(2, ok.patientData.size)
+        assertEquals(112, ok.patientData["p-mama"]?.first?.mgDl)
+        assertEquals(208, ok.patientData["p-papa"]?.first?.mgDl)
+        assertEquals(TrendArrow.RISING, ok.patientData["p-papa"]?.first?.trend)
+    }
 }

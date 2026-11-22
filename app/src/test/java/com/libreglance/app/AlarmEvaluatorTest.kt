@@ -4,10 +4,17 @@ import com.libreglance.app.alarm.AlarmEvaluator
 import com.libreglance.app.alarm.AlarmMediaPlayer
 import com.libreglance.app.model.AlarmThresholds
 import com.libreglance.app.model.AlarmType
+import com.libreglance.app.model.AppConfig
+import com.libreglance.app.model.AppState
+import com.libreglance.app.model.ChartTimeScale
 import com.libreglance.app.model.GlucoseReading
 import com.libreglance.app.model.GlucoseUnit
+import com.libreglance.app.model.LibreAccount
+import com.libreglance.app.model.PatientInfo
+import com.libreglance.app.model.PatientSnapshot
 import com.libreglance.app.model.TrendArrow
 import com.libreglance.app.model.WatchDisplayStyle
+import com.libreglance.app.model.WatchMessageFormatter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -140,5 +147,218 @@ class AlarmEvaluatorTest {
         assertFalse(defaults.phoneAlarmEnabled)
         assertEquals(4, AlarmMediaPlayer.watchPulseCountFor(10))
         assertEquals(1, AlarmMediaPlayer.watchPulseCountFor(2))
+    }
+
+    @Test
+    fun lowAndHighAlarmsCanBeToggledIndependently() {
+        val lowReading = GlucoseReading(65, now, TrendArrow.FALLING)
+        val veryLowReading = GlucoseReading(50, now, TrendArrow.FALLING_FAST)
+        val highReading = GlucoseReading(210, now, TrendArrow.RISING)
+        val veryHighReading = GlucoseReading(270, now, TrendArrow.RISING_FAST)
+
+        val onlyLow = thresholds.copy(lowAlarmEnabled = true, highAlarmEnabled = false)
+        assertEquals(AlarmType.LOW, AlarmEvaluator.classify(lowReading, onlyLow, now))
+        assertEquals(AlarmType.VERY_LOW, AlarmEvaluator.classify(veryLowReading, onlyLow, now))
+        assertEquals(AlarmType.NONE, AlarmEvaluator.classify(highReading, onlyLow, now))
+        assertEquals(AlarmType.RISING_FAST, AlarmEvaluator.classify(veryHighReading, onlyLow, now))
+
+        val onlyHigh = thresholds.copy(lowAlarmEnabled = false, highAlarmEnabled = true)
+        assertEquals(AlarmType.NONE, AlarmEvaluator.classify(lowReading, onlyHigh, now))
+        assertEquals(AlarmType.FALLING_FAST, AlarmEvaluator.classify(veryLowReading, onlyHigh, now))
+        assertEquals(AlarmType.HIGH, AlarmEvaluator.classify(highReading, onlyHigh, now))
+        assertEquals(AlarmType.VERY_HIGH, AlarmEvaluator.classify(veryHighReading, onlyHigh, now))
+
+        val neither = thresholds.copy(lowAlarmEnabled = false, highAlarmEnabled = false, fastTrendAlert = false)
+        assertEquals(AlarmType.NONE, AlarmEvaluator.classify(lowReading, neither, now))
+        assertEquals(AlarmType.NONE, AlarmEvaluator.classify(highReading, neither, now))
+    }
+
+    @Test
+    fun periodicWatchPushSupports5_10_15_30MinutesAndWorksWithoutAlarms() {
+        val reading = GlucoseReading(115, now, TrendArrow.STABLE)
+        val off = AlarmThresholds(enabled = false, watchForwardingEnabled = true, periodicWatchPushMinutes = 0)
+        assertFalse(AlarmEvaluator.shouldSendPeriodicWatchPush(reading, off, 0L, now))
+
+        for (minutes in listOf(5, 10, 15, 30)) {
+            val cfg = AlarmThresholds(
+                enabled = false,
+                lowAlarmEnabled = false,
+                highAlarmEnabled = false,
+                watchForwardingEnabled = true,
+                periodicWatchPushMinutes = minutes
+            )
+            // First push fires immediately
+            assertTrue(AlarmEvaluator.shouldSendPeriodicWatchPush(reading, cfg, 0L, now))
+            // Too early -> false
+            assertFalse(
+                AlarmEvaluator.shouldSendPeriodicWatchPush(
+                    reading,
+                    cfg,
+                    now - (minutes - 1) * 60_000L,
+                    now
+                )
+            )
+            // Within 15s jitter window -> true
+            assertTrue(
+                AlarmEvaluator.shouldSendPeriodicWatchPush(
+                    reading,
+                    cfg,
+                    now - (minutes * 60_000L - 10_000L),
+                    now
+                )
+            )
+            // Exact interval -> true
+            assertTrue(
+                AlarmEvaluator.shouldSendPeriodicWatchPush(
+                    reading,
+                    cfg,
+                    now - minutes * 60_000L,
+                    now
+                )
+            )
+            // Forwarding disabled -> false
+            assertFalse(
+                AlarmEvaluator.shouldSendPeriodicWatchPush(
+                    reading,
+                    cfg.copy(watchForwardingEnabled = false),
+                    0L,
+                    now
+                )
+            )
+        }
+    }
+
+    @Test
+    fun formatsWatchPushAndAlarmWithValueTrendAndHighLowStatus() {
+        val plainThresholds = thresholds.copy(watchDisplayStyle = WatchDisplayStyle.PLAIN)
+
+        val stableNormal = WatchMessageFormatter.formatSnapshot(
+            reading = GlucoseReading(118, now, TrendArrow.STABLE),
+            unit = GlucoseUnit.MG_DL,
+            thresholds = plainThresholds
+        )
+        assertEquals("118  Stabil →", stableNormal.title)
+        assertEquals("118  Stabil →", stableNormal.body)
+
+        val risingNormal = WatchMessageFormatter.formatSnapshot(
+            reading = GlucoseReading(135, now, TrendArrow.RISING),
+            unit = GlucoseUnit.MG_DL,
+            thresholds = plainThresholds
+        )
+        assertEquals("135  Steigend ↗", risingNormal.title)
+        assertEquals("135  Steigend ↗", risingNormal.body)
+
+        val highRising = WatchMessageFormatter.formatSnapshot(
+            reading = GlucoseReading(215, now, TrendArrow.RISING),
+            unit = GlucoseUnit.MG_DL,
+            thresholds = plainThresholds
+        )
+        assertEquals("215  HOCH", highRising.title)
+        assertEquals("215  HOCH · Steigend ↗", highRising.body)
+
+        val lowFalling = WatchMessageFormatter.formatSnapshot(
+            reading = GlucoseReading(64, now, TrendArrow.FALLING),
+            unit = GlucoseUnit.MG_DL,
+            thresholds = plainThresholds
+        )
+        assertEquals("64  NIEDRIG", lowFalling.title)
+        assertEquals("64  NIEDRIG · Fallend ↘", lowFalling.body)
+
+        val veryLowAlarm = WatchMessageFormatter.formatAlarm(
+            alarmType = AlarmType.VERY_LOW,
+            reading = GlucoseReading(52, now, TrendArrow.FALLING_FAST),
+            unit = GlucoseUnit.MG_DL,
+            thresholds = plainThresholds,
+            nowMs = now
+        )
+        assertEquals("52  SEHR NIEDRIG", veryLowAlarm.title)
+        assertEquals("52  SEHR NIEDRIG · Fallend ↓↓", veryLowAlarm.body)
+    }
+
+    @Test
+    fun resolvesPerPatientWidgetSnapshotsAndColorsIndependently() {
+        val mama = PatientInfo("p1", "Mama")
+        val papa = PatientInfo("p2", "Papa")
+        val mamaSnap = PatientSnapshot(mama, GlucoseReading(112, now, TrendArrow.STABLE))
+        val papaSnap = PatientSnapshot(papa, GlucoseReading(52, now, TrendArrow.FALLING_FAST))
+
+        val appState = AppState(
+            config = AppConfig(patientId = "p1", patientName = "Mama", alarms = thresholds),
+            latestReading = mamaSnap.latestReading,
+            patients = listOf(mama, papa),
+            patientSnapshots = mapOf("p1" to mamaSnap, "p2" to papaSnap)
+        )
+
+        val defaultWidgetSnap = appState.snapshotForPatient("")
+        assertEquals("Mama", defaultWidgetSnap?.patient?.displayName)
+        assertEquals(112, defaultWidgetSnap?.latestReading?.mgDl)
+        assertEquals(0xFF22C55E.toInt(), defaultWidgetSnap?.classifyColorArgb(thresholds, now))
+
+        val papaWidgetSnap = appState.snapshotForPatient("p2")
+        assertEquals("Papa", papaWidgetSnap?.patient?.displayName)
+        assertEquals(52, papaWidgetSnap?.latestReading?.mgDl)
+        assertEquals(0xFFEF4444.toInt(), papaWidgetSnap?.classifyColorArgb(thresholds, now))
+    }
+
+    @Test
+    fun formatsMultiPersonSmartwatchPushAndAlarmWithPersonName() {
+        val plain = thresholds.copy(watchDisplayStyle = WatchDisplayStyle.PLAIN)
+
+        val push = WatchMessageFormatter.formatSnapshot(
+            reading = GlucoseReading(118, now, TrendArrow.STABLE),
+            unit = GlucoseUnit.MG_DL,
+            thresholds = plain,
+            personName = "Mama"
+        )
+        assertEquals("Mama · 118  Stabil →", push.title)
+        assertEquals("Mama: 118  Stabil →", push.body)
+
+        val alarm = WatchMessageFormatter.formatAlarm(
+            alarmType = AlarmType.LOW,
+            reading = GlucoseReading(64, now, TrendArrow.FALLING),
+            unit = GlucoseUnit.MG_DL,
+            thresholds = plain,
+            nowMs = now,
+            personName = "Papa"
+        )
+        assertEquals("Papa · 64  NIEDRIG", alarm.title)
+        assertEquals("Papa: 64  NIEDRIG · Fallend ↘", alarm.body)
+    }
+
+    @Test
+    fun effectiveAccountsSupportsMultiAccountAndLegacyFallback() {
+        val legacyCfg = AppConfig(email = "solo@example.com", password = "secret")
+        assertEquals(1, legacyCfg.effectiveAccounts().size)
+        assertEquals(AppConfig.PRIMARY_ACCOUNT_ID, legacyCfg.effectiveAccounts().first().id)
+
+        val multiCfg = AppConfig(
+            accounts = listOf(
+                LibreAccount(id = "acc1", label = "Mama", email = "mama@example.com", password = "pw1"),
+                LibreAccount(id = "acc2", label = "Papa", email = "papa@example.com", password = "pw2")
+            )
+        )
+        assertEquals(2, multiCfg.effectiveAccounts().size)
+        assertEquals("Mama", multiCfg.effectiveAccounts()[0].displayLabel())
+        assertEquals("Papa", multiCfg.effectiveAccounts()[1].displayLabel())
+    }
+
+    @Test
+    fun computesClockAlignedThreeHourTicksAcross24HourWindow() {
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        val cal = java.util.Calendar.getInstance(utc).apply {
+            set(2026, java.util.Calendar.NOVEMBER, 22, 17, 54, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val endMs = cal.timeInMillis
+        val startMs = endMs - ChartTimeScale.WINDOW_24H_MS
+
+        val ticks = ChartTimeScale.computeThreeHourTicks(startMs, endMs, utc)
+        assertEquals(8, ticks.size)
+        val labels = ticks.map { ChartTimeScale.formatTickHour(it, utc) }
+        assertEquals(
+            listOf("18:00", "21:00", "00:00", "03:00", "06:00", "09:00", "12:00", "15:00"),
+            labels
+        )
+        assertTrue(ticks.all { it in startMs..endMs })
     }
 }

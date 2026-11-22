@@ -13,9 +13,15 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <queries>
-        <!-- Mi Fitness / Xiaomi Wear for Redmi Watch 5 setup shortcut -->
+        <!-- Common Smartwatch companion apps for quick setup shortcut -->
         <package android:name="com.mi.health" />
         <package android:name="com.xiaomi.wearable" />
+        <package android:name="com.samsung.android.app.watchmanager" />
+        <package android:name="com.huami.watch.hmwatchmanager" />
+        <package android:name="com.garmin.android.apps.connectmobile" />
+        <package android:name="com.huawei.health" />
+        <package android:name="com.google.android.wearable.app" />
+        <package android:name="com.fitbit.FitbitMobile" />
         <!-- FreeStyle Libre 3 (DE / EU / Global) -->
         <package android:name="com.freestylelibre3.app.de" />
         <package android:name="com.freestylelibre3.app.eu" />
@@ -39,6 +45,15 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ui.WidgetConfigActivity"
+            android:exported="true"
+            android:label="Widget-Quelle wählen">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
             </intent-filter>
         </activity>
 

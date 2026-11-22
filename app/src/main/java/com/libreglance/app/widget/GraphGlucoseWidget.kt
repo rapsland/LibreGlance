@@ -7,10 +7,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Paint
+import android.os.Bundle
+import android.view.View
 import android.widget.RemoteViews
 import com.libreglance.app.LibreGlanceApp
 import com.libreglance.app.R
 import com.libreglance.app.alarm.AlarmActionReceiver
+import com.libreglance.app.data.GlucoseStore
 import com.libreglance.app.ui.MainActivity
 
 class GraphGlucoseWidget : AppWidgetProvider() {
@@ -25,13 +28,41 @@ class GraphGlucoseWidget : AppWidgetProvider() {
         }
     }
 
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        val store = LibreGlanceApp.instance.store
+        for (widgetId in appWidgetIds) {
+            store.clearWidgetConfig(widgetId)
+        }
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle
+    ) {
+        updateWidget(context, appWidgetManager, appWidgetId)
+    }
+
     companion object {
         fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
-            val state = LibreGlanceApp.instance.store.currentState()
+            val store = LibreGlanceApp.instance.store
+            val state = store.currentState()
+            val boundPatientId = WidgetUpdater.resolveBoundPatientId(store, widgetId)
+            val snapshot = state.snapshotForPatient(boundPatientId)
             val views = RemoteViews(context.packageName, R.layout.widget_graph)
-            val reading = state.latestReading
+            val reading = snapshot?.latestReading
+            val personName = snapshot?.patient?.displayName.orEmpty().trim()
+            val history = snapshot?.history.orEmpty()
             val unit = state.config.unit
-            val color = state.classifyColorArgb()
+            val color = snapshot?.classifyColorArgb(state.config.alarms) ?: 0xFF94A3B8.toInt()
+
+            if (personName.isNotEmpty()) {
+                views.setTextViewText(R.id.widget_person, personName)
+                views.setViewVisibility(R.id.widget_person, View.VISIBLE)
+            } else {
+                views.setViewVisibility(R.id.widget_person, View.GONE)
+            }
 
             if (reading != null) {
                 views.setTextViewText(R.id.widget_value, unit.formatValue(reading.mgDl))
@@ -61,10 +92,16 @@ class GraphGlucoseWidget : AppWidgetProvider() {
                 views.setInt(R.id.widget_value, "setPaintFlags", Paint.ANTI_ALIAS_FLAG)
             }
 
+            val options = manager.getAppWidgetOptions(widgetId)
+            val density = context.resources.displayMetrics.density
+            val minWdp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 280).coerceAtLeast(180)
+            val minHdp = (options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 120) - 52).coerceAtLeast(68)
             val chartBitmap = WidgetRenderer.renderSparklineBitmap(
-                points = state.history,
+                points = history,
                 thresholds = state.config.alarms,
-                unit = unit
+                unit = unit,
+                widthPx = (minWdp * density).toInt().coerceIn(560, 1100),
+                heightPx = (minHdp * density).toInt().coerceIn(190, 420)
             )
             views.setImageViewBitmap(R.id.widget_chart, chartBitmap)
 
@@ -73,6 +110,9 @@ class GraphGlucoseWidget : AppWidgetProvider() {
                 300 + widgetId,
                 Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    if (boundPatientId.isNotBlank()) {
+                        putExtra(MainActivity.EXTRA_PATIENT_ID, boundPatientId)
+                    }
                 },
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
@@ -102,6 +142,29 @@ class GraphGlucoseWidget : AppWidgetProvider() {
 }
 
 object WidgetUpdater {
+    fun resolveBoundPatientId(store: GlucoseStore, widgetId: Int): String {
+        if (store.hasWidgetBinding(widgetId)) {
+            return store.getWidgetPatientId(widgetId)
+        }
+        val pending = store.consumePendingPinPatientId()
+        if (!pending.isNullOrBlank()) {
+            store.setWidgetPatientId(widgetId, pending)
+            return pending
+        }
+        return ""
+    }
+
+    fun updateWidgetById(context: Context, widgetId: Int) {
+        val manager = AppWidgetManager.getInstance(context)
+        val providerClass = manager.getAppWidgetInfo(widgetId)?.provider?.className
+        when (providerClass) {
+            CompactGlucoseWidget::class.java.name -> CompactGlucoseWidget.updateWidget(context, manager, widgetId)
+            GraphGlucoseWidget::class.java.name -> GraphGlucoseWidget.updateWidget(context, manager, widgetId)
+            LargeSeniorWidget::class.java.name -> LargeSeniorWidget.updateWidget(context, manager, widgetId)
+            else -> updateAllWidgets(context)
+        }
+    }
+
     fun updateAllWidgets(context: Context) {
         CompactGlucoseWidget.updateAll(context)
         GraphGlucoseWidget.updateAll(context)

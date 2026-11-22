@@ -1,6 +1,10 @@
 package com.libreglance.app.model
 
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -28,13 +32,18 @@ enum class GlucoseUnit(val label: String) {
     }
 }
 
-enum class TrendArrow(val code: Int, val symbol: String, val labelDe: String) {
-    FALLING_FAST(1, "↓↓", "Fällt schnell"),
-    FALLING(2, "↘", "Fällt"),
-    STABLE(3, "→", "Stabil"),
-    RISING(4, "↗", "Steigt"),
-    RISING_FAST(5, "↑↑", "Steigt schnell"),
-    UNKNOWN(0, "?", "Unbekannt");
+enum class TrendArrow(
+    val code: Int,
+    val symbol: String,
+    val labelDe: String,
+    val watchLabelDe: String
+) {
+    FALLING_FAST(1, "↓↓", "Fällt schnell", "Fallend ↓↓"),
+    FALLING(2, "↘", "Fällt", "Fallend ↘"),
+    STABLE(3, "→", "Stabil", "Stabil →"),
+    RISING(4, "↗", "Steigt", "Steigend ↗"),
+    RISING_FAST(5, "↑↑", "Steigt schnell", "Steigend ↑↑"),
+    UNKNOWN(0, "?", "Unbekannt", "");
 
     companion object {
         fun fromCode(code: Int?): TrendArrow = entries.firstOrNull { it.code == code } ?: UNKNOWN
@@ -77,10 +86,41 @@ data class GlucoseReading(
     }
 }
 
+data class LibreAccount(
+    val id: String,
+    val label: String = "",
+    val email: String = "",
+    val password: String = "",
+    val region: String = "",
+    val topLevelDomain: String = "io",
+    val apiVersion: String = "4.17.0",
+    val autoAcceptTou: Boolean = true
+) {
+    fun displayLabel(): String = label.trim().ifEmpty { email.trim().ifEmpty { "Konto" } }
+}
+
 data class PatientInfo(
     val id: String,
-    val displayName: String
+    val displayName: String,
+    val accountId: String = ""
 )
+
+data class PatientSnapshot(
+    val patient: PatientInfo,
+    val latestReading: GlucoseReading? = null,
+    val history: List<GlucosePoint> = emptyList(),
+    val lastSyncMs: Long = 0L
+) {
+    fun classifyColorArgb(alarms: AlarmThresholds, nowMs: Long = System.currentTimeMillis()): Int {
+        val reading = latestReading ?: return 0xFF94A3B8.toInt()
+        if (reading.isStale(nowMs, staleMinutes = 10)) return 0xFF94A3B8.toInt()
+        return when {
+            reading.mgDl <= alarms.veryLowMgDl || reading.mgDl >= alarms.veryHighMgDl -> 0xFFEF4444.toInt()
+            reading.mgDl <= alarms.lowMgDl || reading.mgDl >= alarms.highMgDl -> 0xFFF59E0B.toInt()
+            else -> 0xFF22C55E.toInt()
+        }
+    }
+}
 
 enum class AlarmType(
     val severity: Int,
@@ -134,6 +174,8 @@ enum class WatchDisplayStyle(val labelDe: String) {
 
 data class AlarmThresholds(
     val enabled: Boolean = true,
+    val lowAlarmEnabled: Boolean = true,
+    val highAlarmEnabled: Boolean = true,
     val veryLowMgDl: Int = 55,
     val lowMgDl: Int = 70,
     val highMgDl: Int = 180,
@@ -142,7 +184,8 @@ data class AlarmThresholds(
     val fastTrendAlert: Boolean = false,
     val repeatMinutes: Int = 15,
     val watchForwardingEnabled: Boolean = true,
-    val periodicWatchPushMinutes: Int = 0, // 0 = off (only alarms go to Redmi Watch 5)
+    val periodicWatchPushMinutes: Int = 0, // 0 = off; supports 5, 10, 15, 30 min automatic push to Watch
+    val monitorAllPatients: Boolean = true,
     val watchDisplayStyle: WatchDisplayStyle = WatchDisplayStyle.EMOJI_TILES,
     val lowVibrateSeconds: Int = 10,
     val lowSoundSeconds: Int = 5,
@@ -166,6 +209,7 @@ data class AppConfig(
     val region: String = "",
     val topLevelDomain: String = "io",
     val apiVersion: String = "4.17.0",
+    val accounts: List<LibreAccount> = emptyList(),
     val patientId: String = "",
     val patientName: String = "",
     val unit: GlucoseUnit = GlucoseUnit.MG_DL,
@@ -174,19 +218,73 @@ data class AppConfig(
     val autoAcceptTou: Boolean = true,
     val demoMode: Boolean = false,
     val alarms: AlarmThresholds = AlarmThresholds()
-)
+) {
+    fun effectiveAccounts(): List<LibreAccount> {
+        val valid = accounts.filter { it.email.isNotBlank() && it.password.isNotBlank() }
+        if (valid.isNotEmpty()) return valid
+        if (email.isNotBlank() && password.isNotBlank()) {
+            return listOf(
+                LibreAccount(
+                    id = PRIMARY_ACCOUNT_ID,
+                    email = email,
+                    password = password,
+                    region = region,
+                    topLevelDomain = topLevelDomain,
+                    apiVersion = apiVersion,
+                    autoAcceptTou = autoAcceptTou
+                )
+            )
+        }
+        return emptyList()
+    }
+
+    companion object {
+        const val PRIMARY_ACCOUNT_ID = "primary"
+    }
+}
 
 data class AppState(
     val config: AppConfig = AppConfig(),
     val latestReading: GlucoseReading? = null,
     val history: List<GlucosePoint> = emptyList(),
     val patients: List<PatientInfo> = emptyList(),
+    val patientSnapshots: Map<String, PatientSnapshot> = emptyMap(),
     val connectionState: ConnectionState = ConnectionState.IDLE,
     val statusMessage: String = "Nicht verbunden",
     val snoozeUntilMs: Long = 0L,
     val lastSyncMs: Long = 0L
 ) {
     fun isSnoozed(nowMs: Long = System.currentTimeMillis()): Boolean = snoozeUntilMs > nowMs
+
+    fun snapshotForPatient(patientId: String?): PatientSnapshot? {
+        val targetId = patientId?.trim().orEmpty()
+        if (targetId.isNotEmpty()) {
+            patientSnapshots[targetId]?.let { return it }
+            if (targetId == config.patientId) {
+                val info = patients.firstOrNull { it.id == targetId }
+                    ?: PatientInfo(targetId, config.patientName)
+                return PatientSnapshot(info, latestReading, history, lastSyncMs)
+            }
+            val knownPatient = patients.firstOrNull { it.id == targetId }
+            if (knownPatient != null) {
+                return PatientSnapshot(knownPatient, null, emptyList(), 0L)
+            }
+            return null
+        }
+
+        if (config.patientId.isNotBlank()) {
+            patientSnapshots[config.patientId]?.let { return it }
+        }
+        val fallbackName = config.patientName.ifBlank { patients.firstOrNull()?.displayName.orEmpty() }
+        val fallbackId = config.patientId.ifBlank { patients.firstOrNull()?.id.orEmpty() }
+        if (latestReading == null && fallbackName.isBlank()) return null
+        return PatientSnapshot(
+            patient = PatientInfo(fallbackId, fallbackName),
+            latestReading = latestReading,
+            history = history,
+            lastSyncMs = lastSyncMs
+        )
+    }
 
     fun classifyColorArgb(nowMs: Long = System.currentTimeMillis()): Int {
         val reading = latestReading ?: return 0xFF94A3B8.toInt()
@@ -215,4 +313,141 @@ object GlucoseMath {
     }
 
     fun mgDlToMmol(mgDl: Int): Double = (mgDl / 18.0182 * 10.0).roundToInt() / 10.0
+}
+
+object ChartTimeScale {
+    const val WINDOW_24H_MS = 24L * 60L * 60L * 1000L
+    const val GAP_BREAK_MS = 45L * 60L * 1000L
+
+    /**
+     * Returns clock-aligned 3-hour timestamps (00:00, 03:00, 06:00, ..., 21:00)
+     * in the given timezone that fall within [startMs, endMs].
+     */
+    fun computeThreeHourTicks(
+        startMs: Long,
+        endMs: Long,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): List<Long> {
+        if (endMs <= startMs) return emptyList()
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = startMs
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            val alignedHour = (get(Calendar.HOUR_OF_DAY) / 3) * 3
+            set(Calendar.HOUR_OF_DAY, alignedHour)
+        }
+        while (cal.timeInMillis < startMs) {
+            cal.add(Calendar.HOUR_OF_DAY, 3)
+        }
+        val ticks = ArrayList<Long>(9)
+        while (cal.timeInMillis <= endMs) {
+            ticks.add(cal.timeInMillis)
+            cal.add(Calendar.HOUR_OF_DAY, 3)
+        }
+        return ticks
+    }
+
+    fun formatTickHour(timestampMs: Long, timeZone: TimeZone = TimeZone.getDefault()): String {
+        val fmt = SimpleDateFormat("HH:mm", Locale.GERMANY)
+        fmt.timeZone = timeZone
+        return fmt.format(Date(timestampMs))
+    }
+}
+
+data class WatchNotificationContent(
+    val title: String,
+    val body: String
+)
+
+object WatchMessageFormatter {
+
+    fun rangeStatusDe(mgDl: Int, thresholds: AlarmThresholds): String? {
+        return when {
+            mgDl <= thresholds.veryLowMgDl -> "SEHR NIEDRIG"
+            mgDl <= thresholds.lowMgDl -> "NIEDRIG"
+            mgDl >= thresholds.veryHighMgDl -> "SEHR HOCH"
+            mgDl >= thresholds.highMgDl -> "HOCH"
+            else -> null
+        }
+    }
+
+    fun formatSnapshot(
+        reading: GlucoseReading,
+        unit: GlucoseUnit,
+        thresholds: AlarmThresholds,
+        personName: String? = null
+    ): WatchNotificationContent {
+        val rawValue = unit.formatValue(reading.mgDl)
+        val watchNumber = thresholds.watchDisplayStyle.formatValue(rawValue)
+        val rangeStatus = rangeStatusDe(reading.mgDl, thresholds)
+        val trendText = reading.trend.watchLabelDe
+
+        val titleSuffix = rangeStatus ?: trendText
+        val baseTitle = if (titleSuffix.isNotEmpty()) "$watchNumber  $titleSuffix" else watchNumber
+
+        val detailParts = buildList {
+            if (rangeStatus != null) add(rangeStatus)
+            if (trendText.isNotEmpty()) add(trendText)
+        }
+        val baseBody = if (detailParts.isNotEmpty()) {
+            "$watchNumber  ${detailParts.joinToString(" · ")}"
+        } else {
+            watchNumber
+        }
+
+        val name = personName?.trim().orEmpty()
+        return if (name.isNotEmpty()) {
+            WatchNotificationContent(
+                title = "$name · $baseTitle",
+                body = "$name: $baseBody"
+            )
+        } else {
+            WatchNotificationContent(title = baseTitle, body = baseBody)
+        }
+    }
+
+    fun formatAlarm(
+        alarmType: AlarmType,
+        reading: GlucoseReading?,
+        unit: GlucoseUnit,
+        thresholds: AlarmThresholds,
+        nowMs: Long = System.currentTimeMillis(),
+        personName: String? = null
+    ): WatchNotificationContent {
+        val name = personName?.trim().orEmpty()
+        if (alarmType == AlarmType.STALE) {
+            val age = reading?.ageMinutes(nowMs) ?: thresholds.staleMinutes.toLong()
+            return if (name.isNotEmpty()) {
+                WatchNotificationContent(
+                    title = "$name · KEIN WERT",
+                    body = "$name: $age Min"
+                )
+            } else {
+                WatchNotificationContent(
+                    title = "KEIN WERT",
+                    body = "$age Min"
+                )
+            }
+        }
+
+        val rawValue = reading?.let { unit.formatValue(it.mgDl) } ?: "---"
+        val watchNumber = thresholds.watchDisplayStyle.formatValue(rawValue)
+        val trendText = reading?.trend?.watchLabelDe.orEmpty()
+
+        val baseTitle = "$watchNumber  ${alarmType.titleDe}"
+        val baseBody = if (trendText.isNotEmpty()) {
+            "$watchNumber  ${alarmType.titleDe} · $trendText"
+        } else {
+            baseTitle
+        }
+        return if (name.isNotEmpty()) {
+            WatchNotificationContent(
+                title = "$name · $baseTitle",
+                body = "$name: $baseBody"
+            )
+        } else {
+            WatchNotificationContent(title = baseTitle, body = baseBody)
+        }
+    }
 }

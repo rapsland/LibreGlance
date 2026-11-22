@@ -52,7 +52,8 @@ class LibreLinkUpClient(
             val patients: List<PatientInfo>,
             val selectedPatient: PatientInfo,
             val latestReading: GlucoseReading,
-            val graphPoints: List<GlucosePoint>
+            val graphPoints: List<GlucosePoint>,
+            val patientData: Map<String, Pair<GlucoseReading, List<GlucosePoint>>> = emptyMap()
         ) : FetchOutcome()
 
         data class Error(
@@ -69,7 +70,8 @@ class LibreLinkUpClient(
         initialSession: SessionState,
         preferredPatientId: String,
         autoAcceptTou: Boolean = true,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        additionalPatientIds: Set<String> = emptySet()
     ): FetchOutcome {
         if (email.isBlank() || password.isBlank()) {
             return FetchOutcome.Error(initialSession, "Bitte LibreLinkUp E-Mail und Passwort eingeben.")
@@ -171,12 +173,32 @@ class LibreLinkUpClient(
                 "Kein aktueller Glukosewert vorhanden. Bitte prüfen, ob die Libre 3 App aktiv Daten sendet."
             )
 
+        val allPatientData = LinkedHashMap<String, Pair<GlucoseReading, List<GlucosePoint>>>()
+        allPatientData[selectedPatient.id] = parsed
+
+        // 3. Also fetch secondary patients for multi-person widgets (all if <= 4 patients, or explicitly bound to widgets)
+        val secondaryPatients = patients.filter { p ->
+            p.id != selectedPatient.id && (patients.size <= 4 || p.id in additionalPatientIds)
+        }
+        for (extraPatient in secondaryPatients) {
+            val extraEndpoint = String.format(Locale.US, GRAPH_ENDPOINT_TEMPLATE, extraPatient.id)
+            val extraResp = requestWithVersionRetry("GET", extraEndpoint, session, null)
+            session = extraResp.session
+            if (extraResp.http.code == 429) break
+            if (extraResp.http.code != HttpURLConnection.HTTP_OK) continue
+            val extraJson = parseJsonSafe(extraResp.http.body) ?: continue
+            if ((extraJson.intVal("status") ?: 0) != 0) continue
+            val extraParsed = parseGraphResponse(extraJson, nowMs) ?: continue
+            allPatientData[extraPatient.id] = extraParsed
+        }
+
         return FetchOutcome.Success(
             session = session,
             patients = patients,
             selectedPatient = selectedPatient,
             latestReading = parsed.first,
-            graphPoints = parsed.second
+            graphPoints = parsed.second,
+            patientData = allPatientData
         )
     }
 

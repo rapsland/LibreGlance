@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Paint
+import android.view.View
 import android.widget.RemoteViews
 import com.libreglance.app.LibreGlanceApp
 import com.libreglance.app.R
@@ -25,13 +26,31 @@ class CompactGlucoseWidget : AppWidgetProvider() {
         }
     }
 
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        val store = LibreGlanceApp.instance.store
+        for (widgetId in appWidgetIds) {
+            store.clearWidgetConfig(widgetId)
+        }
+    }
+
     companion object {
         fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
-            val state = LibreGlanceApp.instance.store.currentState()
+            val store = LibreGlanceApp.instance.store
+            val state = store.currentState()
+            val boundPatientId = WidgetUpdater.resolveBoundPatientId(store, widgetId)
+            val snapshot = state.snapshotForPatient(boundPatientId)
             val views = RemoteViews(context.packageName, R.layout.widget_compact)
-            val reading = state.latestReading
+            val reading = snapshot?.latestReading
+            val personName = snapshot?.patient?.displayName.orEmpty().trim()
             val unit = state.config.unit
-            val color = state.classifyColorArgb()
+            val color = snapshot?.classifyColorArgb(state.config.alarms) ?: 0xFF94A3B8.toInt()
+
+            if (personName.isNotEmpty()) {
+                views.setTextViewText(R.id.widget_person, personName)
+                views.setViewVisibility(R.id.widget_person, View.VISIBLE)
+            } else {
+                views.setViewVisibility(R.id.widget_person, View.GONE)
+            }
 
             if (reading != null) {
                 val valStr = unit.formatValue(reading.mgDl)
@@ -65,6 +84,9 @@ class CompactGlucoseWidget : AppWidgetProvider() {
                 100 + widgetId,
                 Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    if (boundPatientId.isNotBlank()) {
+                        putExtra(MainActivity.EXTRA_PATIENT_ID, boundPatientId)
+                    }
                 },
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )

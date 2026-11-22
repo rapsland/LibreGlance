@@ -2,6 +2,8 @@ package com.libreglance.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,28 +35,53 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.libreglance.app.BuildConfig
 import com.libreglance.app.model.AppConfig
 import com.libreglance.app.model.AppState
 import com.libreglance.app.model.GlucoseUnit
+import com.libreglance.app.model.LibreAccount
 import com.libreglance.app.ui.theme.AccentCyan
+import com.libreglance.app.ui.theme.GlucoseRed
 import com.libreglance.app.ui.theme.SurfaceCard
 import com.libreglance.app.ui.theme.SurfaceElevated
 import com.libreglance.app.ui.theme.TextMuted
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SetupScreen(
     state: AppState,
-    onSaveAndConnect: (email: String, password: String, region: String, tld: String, autoTou: Boolean) -> Unit,
+    onSaveAccount: (LibreAccount) -> Unit,
+    onRemoveAccount: (String) -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
-    onResetSession: () -> Unit
+    onSelectPatient: (String) -> Unit,
+    onResetSession: (String?) -> Unit
 ) {
     val cfg = state.config
-    var email by remember(cfg.email) { mutableStateOf(cfg.email) }
-    var password by remember(cfg.password) { mutableStateOf(cfg.password) }
+    val accounts = cfg.effectiveAccounts()
+
+    // null = adding new account when showEditor=true; non-null = editing that account ID
+    var editingAccountId by remember { mutableStateOf<String?>(null) }
+    var showEditor by remember(accounts.isEmpty()) { mutableStateOf(accounts.isEmpty()) }
+
+    var label by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf(cfg.email) }
+    var password by remember { mutableStateOf(cfg.password) }
     var showPassword by remember { mutableStateOf(false) }
-    var region by remember(cfg.region) { mutableStateOf(cfg.region) }
-    var tld by remember(cfg.topLevelDomain) { mutableStateOf(cfg.topLevelDomain) }
-    var autoTou by remember(cfg.autoAcceptTou) { mutableStateOf(cfg.autoAcceptTou) }
+    var region by remember { mutableStateOf(cfg.region) }
+    var tld by remember { mutableStateOf(cfg.topLevelDomain) }
+    var autoTou by remember { mutableStateOf(cfg.autoAcceptTou) }
+
+    fun openEditorFor(account: LibreAccount?) {
+        editingAccountId = account?.id
+        label = account?.label.orEmpty()
+        email = account?.email.orEmpty()
+        password = account?.password.orEmpty()
+        region = account?.region.orEmpty()
+        tld = account?.topLevelDomain ?: "io"
+        autoTou = account?.autoAcceptTou ?: true
+        showPassword = false
+        showEditor = true
+    }
 
     Column(
         modifier = Modifier
@@ -84,108 +111,255 @@ fun SetupScreen(
                 Text(
                     text = "1. Öffne einmalig die FreeStyle Libre 3 App → Menü → Verbundene Apps → LibreLinkUp → Einladung an deine E-Mail senden.\n" +
                         "2. Einladung einmalig in der offiziellen LibreLinkUp-App annehmen (danach wird LibreLinkUp nicht mehr benötigt).\n" +
-                        "3. Gib hier deine LibreLinkUp-Zugangsdaten ein. Passwort & Token werden verschlüsselt (Android Keystore AES-256) nur auf deinem Gerät gespeichert.",
+                        "3. Du kannst 1 Konto mit mehreren Personen ODER mehrere getrennte LibreLinkUp-Konten gleichzeitig verbinden. Alle Zugangsdaten werden verschlüsselt (Android Keystore AES-256) nur lokal gespeichert.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )
             }
         }
 
-        // Credentials Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = SurfaceCard)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+        // Connected Accounts Card (Multi-Account Management)
+        if (accounts.isNotEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceCard)
             ) {
-                Text(
-                    text = "LibreLinkUp Zugangsdaten",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Verbundene LibreLinkUp-Konten (${accounts.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
 
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("LibreLinkUp E-Mail") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Passwort") },
-                    singleLine = true,
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    trailingIcon = {
-                        OutlinedButton(
-                            onClick = { showPassword = !showPassword },
-                            modifier = Modifier.padding(end = 4.dp)
+                    accounts.forEachIndexed { idx, acc ->
+                        val accPatients = state.patients.filter { it.accountId == acc.id }
+                        val patientNames = accPatients.joinToString(", ") { it.displayName }
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = SurfaceElevated)
                         ) {
-                            Text(if (showPassword) "Verbergen" else "Zeigen")
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (acc.label.isNotBlank()) {
+                                        "${acc.label} (${acc.email})"
+                                    } else {
+                                        "Konto ${idx + 1}: ${acc.email}"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                val meta = buildList {
+                                    if (acc.region.isNotBlank()) add("Region: ${acc.region.uppercase()}")
+                                    if (patientNames.isNotBlank()) add("Sensoren: $patientNames")
+                                }.joinToString(" · ")
+                                if (meta.isNotBlank()) {
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AccentCyan
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { openEditorFor(acc) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Bearbeiten")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onResetSession(acc.id) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Neu-Login")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (editingAccountId == acc.id) {
+                                                showEditor = false
+                                                editingAccountId = null
+                                            }
+                                            onRemoveAccount(acc.id)
+                                        }
+                                    ) {
+                                        Text("✕", color = GlucoseRed)
+                                    }
+                                }
+                            }
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = region,
-                        onValueChange = { region = it.lowercase() },
-                        label = { Text("Region (leer = Auto)") },
-                        placeholder = { Text("de / eu / eu2 / us") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1.3f)
-                    )
-                    OutlinedTextField(
-                        value = tld,
-                        onValueChange = { tld = it.lowercase() },
-                        label = { Text("Domain") },
-                        placeholder = { Text("io") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.7f)
-                    )
+                    Button(
+                        onClick = { openEditorFor(null) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("+ Weiteres LibreLinkUp-Konto hinzufügen")
+                    }
                 }
+            }
+        }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+        // Credentials Form Card (visible on first setup or when adding/editing an account)
+        if (showEditor) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceCard)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("Nutzungsbedingungen auto-bestätigen", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "Löst LibreLinkUp Status-4 (TOU/PP) automatisch beim Login.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted
+                    Text(
+                        text = when {
+                            accounts.isEmpty() -> "LibreLinkUp Zugangsdaten"
+                            editingAccountId != null -> "LibreLinkUp-Konto bearbeiten"
+                            else -> "Weiteres LibreLinkUp-Konto hinzufügen"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    OutlinedTextField(
+                        value = label,
+                        onValueChange = { label = it },
+                        label = { Text("Bezeichnung (optional, z. B. Mama / Papa)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it },
+                        label = { Text("LibreLinkUp E-Mail") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Passwort") },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            OutlinedButton(
+                                onClick = { showPassword = !showPassword },
+                                modifier = Modifier.padding(end = 4.dp)
+                            ) {
+                                Text(if (showPassword) "Verbergen" else "Zeigen")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = region,
+                            onValueChange = { region = it.lowercase() },
+                            label = { Text("Region (leer = Auto)") },
+                            placeholder = { Text("de / eu / eu2 / us") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1.3f)
+                        )
+                        OutlinedTextField(
+                            value = tld,
+                            onValueChange = { tld = it.lowercase() },
+                            label = { Text("Domain") },
+                            placeholder = { Text("io") },
+                            singleLine = true,
+                            modifier = Modifier.weight(0.7f)
                         )
                     }
-                    Switch(checked = autoTou, onCheckedChange = { autoTou = it })
-                }
 
-                Button(
-                    onClick = { onSaveAndConnect(email, password, region, tld, autoTou) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Speichern & Live-Abruf starten")
-                }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Nutzungsbedingungen auto-bestätigen", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Löst LibreLinkUp Status-4 (TOU/PP) automatisch beim Login.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted
+                            )
+                        }
+                        Switch(checked = autoTou, onCheckedChange = { autoTou = it })
+                    }
 
-                OutlinedButton(
-                    onClick = onResetSession,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Sitzung / Token zurücksetzen (Neu anmelden)")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (accounts.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    showEditor = false
+                                    editingAccountId = null
+                                },
+                                modifier = Modifier.weight(0.8f)
+                            ) {
+                                Text("Abbrechen")
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                val targetId = editingAccountId ?: if (accounts.isEmpty()) {
+                                    AppConfig.PRIMARY_ACCOUNT_ID
+                                } else {
+                                    "acc_${System.currentTimeMillis()}"
+                                }
+                                onSaveAccount(
+                                    LibreAccount(
+                                        id = targetId,
+                                        label = label.trim(),
+                                        email = email.trim(),
+                                        password = password,
+                                        region = region.trim(),
+                                        topLevelDomain = tld.trim().ifEmpty { "io" },
+                                        autoAcceptTou = autoTou
+                                    )
+                                )
+                                showEditor = false
+                                editingAccountId = null
+                            },
+                            enabled = email.isNotBlank() && password.isNotBlank(),
+                            modifier = Modifier.weight(1.2f)
+                        ) {
+                            Text("Speichern & Live-Abruf")
+                        }
+                    }
+
+                    if (accounts.isEmpty()) {
+                        OutlinedButton(
+                            onClick = { onResetSession(null) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Sitzung / Token zurücksetzen (Neu anmelden)")
+                        }
+                    }
                 }
             }
         }
@@ -208,16 +382,22 @@ fun SetupScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
-                    state.patients.forEach { p ->
-                        FilterChip(
-                            selected = cfg.patientId == p.id,
-                            onClick = {
-                                onUpdateConfig {
-                                    it.copy(patientId = p.id, patientName = p.displayName)
-                                }
-                            },
-                            label = { Text(p.displayName) }
-                        )
+                    Text(
+                        text = "Bestimmt den aktiven Sensor für Übersicht, Statusleiste & Alarme. Einzelne Widgets können unabhängig davon jeweils einer eigenen Person zugewiesen werden.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        state.patients.forEach { p ->
+                            FilterChip(
+                                selected = cfg.patientId == p.id,
+                                onClick = { onSelectPatient(p.id) },
+                                label = { Text(p.displayName) }
+                            )
+                        }
                     }
                 }
             }
@@ -268,6 +448,48 @@ fun SetupScreen(
 
                 Text(
                     text = "Aktive LibreLinkUp API-Version: ${cfg.apiVersion} (aktualisiert sich automatisch bei HTTP 403)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
+            }
+        }
+
+        // Synced Watch Auto-Send & High/Low Alarm Options
+        WatchAutoAndAlarmCard(
+            alarms = cfg.alarms,
+            unit = cfg.unit,
+            serviceEnabled = cfg.serviceEnabled,
+            patientCount = state.patients.size,
+            onUpdateAlarms = { transform ->
+                onUpdateConfig { c -> c.copy(alarms = transform(c.alarms)) }
+            }
+        )
+
+        // App Version & Info Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = SurfaceCard)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "App-Informationen",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "LibreGlance Version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = AccentCyan
+                )
+                Text(
+                    text = "LibreLinkUp API-Protokoll: v${cfg.apiVersion}",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )

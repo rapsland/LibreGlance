@@ -2,6 +2,8 @@ package com.libreglance.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.libreglance.app.model.AlarmThresholds
 import com.libreglance.app.model.AppState
+import com.libreglance.app.model.GlucoseUnit
 import com.libreglance.app.model.WatchDisplayStyle
 import com.libreglance.app.ui.theme.AccentCyan
 import com.libreglance.app.ui.theme.GlucoseAmber
@@ -46,7 +49,7 @@ fun WatchAlarmScreen(
     onSendTestLowAlarm: () -> Unit,
     onSendTestHighAlarm: () -> Unit,
     onPushCurrentToWatch: () -> Unit,
-    onOpenMiFitness: () -> Unit,
+    onOpenWatchApp: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onRequestBatteryOptimization: () -> Unit,
     onRequestExactAlarmPermission: () -> Unit
@@ -61,7 +64,7 @@ fun WatchAlarmScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Redmi Watch 5 Compatibility Card
+        // Smartwatch Compatibility Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
@@ -74,22 +77,22 @@ fun WatchAlarmScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Redmi Watch 5 & Handy-Alarme",
+                    text = "Smartwatch & Handy-Alarme",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = AccentCyan
                 )
                 Text(
-                    text = "WICHTIG – Einmalig in Mi Fitness freischalten:\n" +
-                        "• DE: Mi Fitness → Gerät (Redmi Watch 5) → Benachrichtigungen und Anrufe → App-Benachrichtigungen → \"LibreGlance\" EIN.\n" +
-                        "• TR: Mi Fitness → Cihaz → Bildirimler ve aramalar → Uygulama bildirimleri → \"LibreGlance\" AÇ.\n" +
-                        "• Tipp beim Testen: In Mi Fitness \"Nur bei gesperrtem Bildschirm / Yalnızca kilitliyken\" ausschalten, sonst kommen Tests bei entsperrtem Handy nicht auf der Uhr an.\n" +
-                        "• Die stille Live-Statusleiste bleibt lokal auf dem Handy – nur echte Alarme & manuelle Wert-Pushes vibrieren auf der Redmi Watch 5.",
+                    text = "WICHTIG – Einmalig in deiner Smartwatch-App (z. B. Mi Fitness, Galaxy Wearable, Zepp, Garmin, Wear OS) freischalten:\n" +
+                        "• DE: Smartwatch-App → Gerät → Benachrichtigungen → App-Benachrichtigungen → \"LibreGlance\" EIN.\n" +
+                        "• TR: Saat uygulaması → Cihaz → Bildirimler → Uygulama bildirimleri → \"LibreGlance\" AÇ.\n" +
+                        "• Tipp beim Testen: Option \"Nur bei gesperrtem Bildschirm / Yalnızca kilitliyken\" ausschalten, sonst kommen Tests bei entsperrtem Handy nicht auf der Uhr an.\n" +
+                        "• Die stille Live-Statusleiste bleibt lokal auf dem Handy – auf der Smartwatch erscheinen nur aktive Alarme sowie manuelle oder automatische Wert-Pushes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )
                 Text(
-                    text = "Zahlen-Stil auf Redmi Watch 5 (ohne Einheit)",
+                    text = "Zahlen-Stil auf Smartwatch (ohne Einheit)",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -142,10 +145,10 @@ fun WatchAlarmScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = onOpenMiFitness,
+                        onClick = onOpenWatchApp,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Mi Fitness öffnen")
+                        Text("Watch-App öffnen")
                     }
                     OutlinedButton(
                         onClick = onOpenNotificationSettings,
@@ -181,7 +184,16 @@ fun WatchAlarmScreen(
             }
         }
 
-        // Master switches
+        // Automatic Watch Push (5 / 10 / 15 / 30 min) & High/Low Alarm Selection
+        WatchAutoAndAlarmCard(
+            alarms = alarms,
+            unit = unit,
+            serviceEnabled = state.config.serviceEnabled,
+            patientCount = state.patients.size,
+            onUpdateAlarms = onUpdateAlarms
+        )
+
+        // Additional alarm switches
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -194,14 +206,14 @@ fun WatchAlarmScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 ToggleRow(
-                    title = "Blutzucker-Alarme aktiv",
-                    subtitle = "Warnt bei Unterzuckerung, Überzuckerung und Signalverlust.",
+                    title = "Alle Alarme aktiv (inkl. Signalverlust)",
+                    subtitle = "Hauptschalter für Unterzuckerung, Überzuckerung und Signalverlust.",
                     checked = alarms.enabled,
                     onCheckedChange = { enabled -> onUpdateAlarms { it.copy(enabled = enabled) } }
                 )
                 ToggleRow(
-                    title = "An Redmi Watch 5 spiegeln",
-                    subtitle = "Erlaubt Mi Fitness die sofortige Weiterleitung der Alarme auf die Uhr.",
+                    title = "An Smartwatch spiegeln",
+                    subtitle = "Erlaubt deiner Smartwatch-App die Weiterleitung von Alarmen & automatischen Wert-Pushes auf die Uhr.",
                     checked = alarms.watchForwardingEnabled,
                     onCheckedChange = { enabled -> onUpdateAlarms { it.copy(watchForwardingEnabled = enabled) } }
                 )
@@ -338,7 +350,7 @@ fun WatchAlarmScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Sendet alle 2,5 Sek. einen frischen Alarm-Impuls an die Redmi Watch 5, damit die Uhr ca. 10 Sek. lang vibriert. Hinweis: HyperOS erlaubt Apps über Mi Fitness leider keinen getrennten Watch-Ton (nur Watch-Systemeinstellung).",
+                    text = "Sendet alle 2,5 Sek. einen frischen Alarm-Impuls an die Smartwatch, damit die Uhr ca. 10 Sek. lang vibriert. Hinweis: Viele Smartwatches erlauben über App-Benachrichtigungen keinen eigenen Alarmton (nur Watch-Systemeinstellung).",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )
@@ -363,7 +375,7 @@ fun WatchAlarmScreen(
 
                 ToggleRow(
                     title = "Zusätzlich am Handy vibrieren & klingeln",
-                    subtitle = "Standardmäßig AUS, damit nur die Redmi Watch 5 vibriert.",
+                    subtitle = "Standardmäßig AUS, damit nur die Smartwatch vibriert.",
                     checked = alarms.phoneAlarmEnabled,
                     onCheckedChange = { enabled -> onUpdateAlarms { it.copy(phoneAlarmEnabled = enabled) } }
                 )
@@ -390,44 +402,157 @@ fun WatchAlarmScreen(
             }
         }
 
-        // Optional periodic watch push
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = SurfaceCard)
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun WatchAutoAndAlarmCard(
+    alarms: AlarmThresholds,
+    unit: GlucoseUnit,
+    serviceEnabled: Boolean,
+    patientCount: Int = 1,
+    onUpdateAlarms: ((AlarmThresholds) -> AlarmThresholds) -> Unit
+) {
+    val lowActive = alarms.enabled && alarms.lowAlarmEnabled
+    val highActive = alarms.enabled && alarms.highAlarmEnabled
+    val periodicMin = alarms.periodicWatchPushMinutes
+
+    val activeParts = buildList {
+        if (periodicMin > 0) add("Alle $periodicMin Min an Watch")
+        when {
+            lowActive && highActive -> add("Zu-niedrig- & Zu-hoch-Alarme")
+            lowActive -> add("Nur Zu-niedrig-Alarme")
+            highActive -> add("Nur Zu-hoch-Alarme")
+        }
+    }
+    val scopePrefix = if (patientCount > 1 && alarms.monitorAllPatients) {
+        "Aktiv (Alle $patientCount Personen): "
+    } else {
+        "Aktiv: "
+    }
+    val summaryText = when {
+        activeParts.isEmpty() -> "Status: Aus (weder Auto-Push noch Niedrig-/Hoch-Alarme)"
+        !alarms.watchForwardingEnabled -> "$scopePrefix${activeParts.joinToString(" + ")} (Watch-Spiegelung aus)"
+        else -> "$scopePrefix${activeParts.joinToString(" + ")}"
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceCard)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Text(
+                text = "Watch-Automatik & Alarme",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = AccentCyan
+            )
+            Text(
+                text = "Glukose automatisch im festen Takt an die Watch senden und/oder Alarme bei zu hohen oder zu niedrigen Werten erhalten.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Optional: Regelmäßiger Wert-Push an Redmi Watch 5",
-                    style = MaterialTheme.typography.titleSmall,
+                    text = "Glukose automatisch an Watch senden",
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
-                Text(
-                    text = "Empfohlen ist \"Aus\" (nur Alarme senden). Bei Bedarf kann zusätzlich alle 15–60 Min der aktuelle Wert gesendet werden.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted
-                )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf(0 to "Aus", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (minVal, label) ->
+                    listOf(
+                        0 to "Aus",
+                        5 to "5 Min",
+                        10 to "10 Min",
+                        15 to "15 Min",
+                        30 to "30 Min"
+                    ).forEach { (minVal, label) ->
                         FilterChip(
-                            selected = alarms.periodicWatchPushMinutes == minVal,
-                            onClick = { onUpdateAlarms { it.copy(periodicWatchPushMinutes = minVal) } },
+                            selected = periodicMin == minVal,
+                            onClick = {
+                                onUpdateAlarms {
+                                    it.copy(
+                                        periodicWatchPushMinutes = minVal,
+                                        watchForwardingEnabled = if (minVal > 0) true else it.watchForwardingEnabled
+                                    )
+                                }
+                            },
                             label = { Text(label) }
                         )
                     }
                 }
             }
-        }
 
-        Spacer(Modifier.height(12.dp))
+            ToggleRow(
+                title = "Zu-niedrig-Alarme (≤ ${unit.formatValue(alarms.lowMgDl)} / ≤ ${unit.formatValue(alarms.veryLowMgDl)} ${unit.label})",
+                subtitle = "Alarmiert automatisch bei Niedrig & Sehr niedrig (Unterzuckerung).",
+                checked = lowActive,
+                onCheckedChange = { checked ->
+                    onUpdateAlarms {
+                        if (checked) {
+                            it.copy(enabled = true, lowAlarmEnabled = true)
+                        } else {
+                            it.copy(lowAlarmEnabled = false)
+                        }
+                    }
+                }
+            )
+
+            ToggleRow(
+                title = "Zu-hoch-Alarme (≥ ${unit.formatValue(alarms.highMgDl)} / ≥ ${unit.formatValue(alarms.veryHighMgDl)} ${unit.label})",
+                subtitle = "Alarmiert automatisch bei Hoch & Sehr hoch (Überzuckerung).",
+                checked = highActive,
+                onCheckedChange = { checked ->
+                    onUpdateAlarms {
+                        if (checked) {
+                            it.copy(enabled = true, highAlarmEnabled = true)
+                        } else {
+                            it.copy(highAlarmEnabled = false)
+                        }
+                    }
+                }
+            )
+
+            ToggleRow(
+                title = "Alle Personen gleichzeitig überwachen",
+                subtitle = if (patientCount > 1) {
+                    "Überwacht alle $patientCount verbundenen Personen gleichzeitig (Alarme & Watch-Push inkl. Personenname)."
+                } else {
+                    "Sobald 2+ Personen oder Konten verbunden sind, werden alle gleichzeitig überwacht (inkl. Personenname auf der Smartwatch)."
+                },
+                checked = alarms.monitorAllPatients,
+                onCheckedChange = { checked ->
+                    onUpdateAlarms { it.copy(monitorAllPatients = checked) }
+                }
+            )
+
+            Text(
+                text = summaryText,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = if (activeParts.isEmpty()) TextMuted else AccentCyan
+            )
+
+            if (!serviceEnabled && (periodicMin > 0 || lowActive || highActive)) {
+                Text(
+                    text = "Hinweis: Aktiviere unter \"Übersicht\" die Live-Überwachung, damit der automatische Watch-Versand im Hintergrund läuft.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GlucoseAmber
+                )
+            }
+        }
     }
 }
 

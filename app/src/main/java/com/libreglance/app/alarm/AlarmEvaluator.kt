@@ -30,14 +30,28 @@ object AlarmEvaluator {
         }
 
         return when {
-            reading.mgDl <= thresholds.veryLowMgDl -> AlarmType.VERY_LOW
-            reading.mgDl <= thresholds.lowMgDl -> AlarmType.LOW
-            reading.mgDl >= thresholds.veryHighMgDl -> AlarmType.VERY_HIGH
-            reading.mgDl >= thresholds.highMgDl -> AlarmType.HIGH
+            thresholds.lowAlarmEnabled && reading.mgDl <= thresholds.veryLowMgDl -> AlarmType.VERY_LOW
+            thresholds.lowAlarmEnabled && reading.mgDl <= thresholds.lowMgDl -> AlarmType.LOW
+            thresholds.highAlarmEnabled && reading.mgDl >= thresholds.veryHighMgDl -> AlarmType.VERY_HIGH
+            thresholds.highAlarmEnabled && reading.mgDl >= thresholds.highMgDl -> AlarmType.HIGH
             thresholds.fastTrendAlert && reading.trend == TrendArrow.FALLING_FAST -> AlarmType.FALLING_FAST
             thresholds.fastTrendAlert && reading.trend == TrendArrow.RISING_FAST -> AlarmType.RISING_FAST
             else -> AlarmType.NONE
         }
+    }
+
+    fun shouldSendPeriodicWatchPush(
+        reading: GlucoseReading?,
+        thresholds: AlarmThresholds,
+        lastPushMs: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val periodicMin = thresholds.periodicWatchPushMinutes
+        if (periodicMin <= 0 || !thresholds.watchForwardingEnabled || reading == null) return false
+        if (lastPushMs <= 0L) return true
+        // Small 15s jitter tolerance so 5/10/15/30 min schedules don't slip by a full poll cycle
+        val intervalMs = (periodicMin * 60_000L - 15_000L).coerceAtLeast(30_000L)
+        return (nowMs - lastPushMs) >= intervalMs
     }
 
     fun evaluate(

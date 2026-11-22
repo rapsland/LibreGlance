@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
 import com.libreglance.app.model.AlarmThresholds
+import com.libreglance.app.model.ChartTimeScale
 import com.libreglance.app.model.GlucosePoint
 import com.libreglance.app.model.GlucoseUnit
 import kotlin.math.max
@@ -123,29 +124,32 @@ object WidgetRenderer {
     }
 
     /**
-     * Renders a crisp 3-hour glucose sparkline with target zone shading for the 4x2 widget.
+     * Renders a crisp 24-hour glucose sparkline with target zone shading and 3-hour time labels.
      */
     fun renderSparklineBitmap(
         points: List<GlucosePoint>,
         thresholds: AlarmThresholds,
         unit: GlucoseUnit,
-        widthPx: Int = 640,
-        heightPx: Int = 200,
+        widthPx: Int = 720,
+        heightPx: Int = 220,
         nowMs: Long = System.currentTimeMillis()
     ): Bitmap {
-        val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val w = widthPx.coerceIn(320, 1400)
+        val h = heightPx.coerceIn(140, 600)
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
-        val windowMs = 3L * 60L * 60L * 1000L
+        val windowMs = ChartTimeScale.WINDOW_24H_MS
         val startMs = nowMs - windowMs
         val recent = points.filter { it.timestampMs >= startMs }.sortedBy { it.timestampMs }
 
         val padLeft = 58f
-        val padRight = 18f
-        val padTop = 16f
-        val padBottom = 16f
-        val chartW = widthPx - padLeft - padRight
-        val chartH = heightPx - padTop - padBottom
+        val padRight = 22f
+        val padTop = 14f
+        val padBottom = 34f
+        val chartW = w - padLeft - padRight
+        val chartH = h - padTop - padBottom
+        val axisBottomY = padTop + chartH
 
         val minVal = min(50f, (recent.minOfOrNull { it.mgDl } ?: 60).toFloat() - 10f)
         val maxVal = max(240f, (recent.maxOfOrNull { it.mgDl } ?: 200).toFloat() + 15f)
@@ -169,6 +173,36 @@ object WidgetRenderer {
         }
         canvas.drawRect(padLeft, yHigh, padLeft + chartW, yLow, bandPaint)
 
+        // Subtle 3-hour vertical grid lines + bottom X-axis + HH:mm time labels
+        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x2994A3B8
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+        }
+        val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x4D94A3B8
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+        }
+        val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF94A3B8.toInt()
+            textSize = 18f
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawLine(padLeft, axisBottomY, padLeft + chartW, axisBottomY, axisPaint)
+
+        val ticks = ChartTimeScale.computeThreeHourTicks(startMs, nowMs)
+        var lastLabelX = Float.NEGATIVE_INFINITY
+        for (tickMs in ticks) {
+            val x = xFor(tickMs)
+            canvas.drawLine(x, padTop, x, axisBottomY + 5f, gridPaint)
+            val labelX = x.coerceIn(padLeft + 24f, padLeft + chartW - 24f)
+            if (labelX - lastLabelX >= 56f) {
+                canvas.drawText(ChartTimeScale.formatTickHour(tickMs), labelX, h - 7f, timePaint)
+                lastLabelX = labelX
+            }
+        }
+
         // Dashed threshold lines
         val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -180,10 +214,10 @@ object WidgetRenderer {
         dashPaint.color = 0x80EF4444.toInt()
         canvas.drawLine(padLeft, yLow, padLeft + chartW, yLow, dashPaint)
 
-        // Axis labels
+        // Y-axis threshold labels
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF94A3B8.toInt()
-            textSize = 20f
+            textSize = 19f
             textAlign = Paint.Align.RIGHT
         }
         canvas.drawText(unit.formatValue(thresholds.highMgDl), padLeft - 8f, yHigh + 7f, labelPaint)
@@ -192,48 +226,58 @@ object WidgetRenderer {
         if (recent.isEmpty()) {
             val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFF64748B.toInt()
-                textSize = 24f
+                textSize = 22f
                 textAlign = Paint.Align.CENTER
             }
-            canvas.drawText("Noch keine Verlaufsdaten (3h)", widthPx / 2f, heightPx / 2f + 8f, emptyPaint)
+            canvas.drawText("Noch keine Verlaufsdaten (24h)", padLeft + chartW / 2f, padTop + chartH / 2f + 8f, emptyPaint)
             return bitmap
         }
 
-        // Polyline curve
+        // Polyline curve (break line across missing-data gaps > 45 min)
         val path = Path()
+        var prevTs = Long.MIN_VALUE
         recent.forEachIndexed { idx, pt ->
             val x = xFor(pt.timestampMs)
             val y = yFor(pt.mgDl.toFloat())
-            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            if (idx == 0 || (pt.timestampMs - prevTs) > ChartTimeScale.GAP_BREAK_MS) {
+                path.moveTo(x, y)
+            } else {
+                path.lineTo(x, y)
+            }
+            prevTs = pt.timestampMs
         }
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF38BDF8.toInt()
             style = Paint.Style.STROKE
-            strokeWidth = 4.5f
+            strokeWidth = 4f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
         canvas.drawPath(path, linePaint)
 
-        // Color-coded points
+        // Color-coded points (spaced cleanly for 24h density, always drawing the latest point)
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        var lastDotX = Float.NEGATIVE_INFINITY
         recent.forEachIndexed { idx, pt ->
             val x = xFor(pt.timestampMs)
+            val isLast = idx == recent.lastIndex
+            if (!isLast && (x - lastDotX) < 10f) return@forEachIndexed
+            lastDotX = x
             val y = yFor(pt.mgDl.toFloat())
             dotPaint.color = when {
                 pt.mgDl <= thresholds.veryLowMgDl || pt.mgDl >= thresholds.veryHighMgDl -> 0xFFEF4444.toInt()
                 pt.mgDl <= thresholds.lowMgDl || pt.mgDl >= thresholds.highMgDl -> 0xFFF59E0B.toInt()
                 else -> 0xFF22C55E.toInt()
             }
-            val radius = if (idx == recent.lastIndex) 8f else 4f
+            val radius = if (isLast) 7.5f else 3.5f
             canvas.drawCircle(x, y, radius, dotPaint)
-            if (idx == recent.lastIndex) {
+            if (isLast) {
                 val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.WHITE
                     style = Paint.Style.STROKE
                     strokeWidth = 2.5f
                 }
-                canvas.drawCircle(x, y, 8.5f, ring)
+                canvas.drawCircle(x, y, 8f, ring)
             }
         }
         return bitmap

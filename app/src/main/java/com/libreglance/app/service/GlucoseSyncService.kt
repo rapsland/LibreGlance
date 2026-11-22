@@ -16,6 +16,10 @@ import com.libreglance.app.alarm.AlarmEvaluator
 import com.libreglance.app.alarm.NotificationHelper
 import com.libreglance.app.data.LibreLinkUpClient
 import com.libreglance.app.model.ConnectionState
+import com.libreglance.app.model.GlucosePoint
+import com.libreglance.app.model.GlucoseReading
+import com.libreglance.app.model.PatientInfo
+import com.libreglance.app.model.PatientSnapshot
 import com.libreglance.app.widget.WidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,13 +29,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 24/7 Doze-resilient foreground service for FreeStyle Libre 3:
  *  - Hybrid scheduler: coroutine loop while awake + AlarmManager ELAPSED_REALTIME_WAKEUP
  *    so Samsung One UI / Android Deep Doze never stalls overnight polling.
- *  - Short partial WakeLock during each sync so network & Redmi Watch 5 alarm dispatch
+ *  - Short partial WakeLock during each sync so network & Smartwatch alarm dispatch
  *    always complete even when the screen is off.
  *  - NetworkCallback triggers immediate recovery sync when Wi-Fi / mobile data returns.
  */
@@ -42,8 +47,7 @@ class GlucoseSyncService : Service() {
     private val syncInFlight = AtomicBoolean(false)
     @Volatile
     private var lastAttemptMs: Long = 0L
-    @Volatile
-    private var rateLimitBackoffUntilMs: Long = 0L
+    private val rateLimitBackoffByAccount = ConcurrentHashMap<String, Long>()
 
     private var networkCallbackRegistered = false
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -169,15 +173,9 @@ class GlucoseSyncService : Service() {
             return
         }
 
-        if (cfg.email.isBlank() || cfg.password.isBlank()) {
+        val accounts = cfg.effectiveAccounts()
+        if (accounts.isEmpty()) {
             store.updateConnectionStatus(ConnectionState.IDLE, "Bitte LibreLinkUp Zugangsdaten eingeben")
-            NotificationHelper.updateLiveNotification(this, store.currentState())
-            WidgetUpdater.updateAllWidgets(this)
-            return
-        }
-
-        if (!force && now < rateLimitBackoffUntilMs) {
-            evaluateAlarmsAndWatchPush(now)
             NotificationHelper.updateLiveNotification(this, store.currentState())
             WidgetUpdater.updateAllWidgets(this)
             return
@@ -193,40 +191,82 @@ class GlucoseSyncService : Service() {
 
         store.updateConnectionStatus(ConnectionState.CONNECTING, "Lade Libre 3 Daten…")
 
-        val session = store.loadSession()
-        val outcome = app.client.fetchLatest(
-            email = cfg.email,
-            password = cfg.password,
-            initialSession = session,
-            preferredPatientId = cfg.patientId,
-            autoAcceptTou = cfg.autoAcceptTou,
-            nowMs = now
-        )
+        val boundWidgetPatientIds = store.getAllBoundWidgetPatientIds()
+        val combinedPatients = LinkedHashMap<String, PatientInfo>()
+        val combinedData = LinkedHashMap<String, Pair<GlucoseReading, List<GlucosePoint>>>()
+        val successRegions = LinkedHashSet<String>()
+        val errors = ArrayList<String>()
+        var successAccounts = 0
 
-        when (outcome) {
-            is LibreLinkUpClient.FetchOutcome.Success -> {
-                store.saveSession(outcome.session)
-                val statusMsg = if (outcome.session.region.isNotBlank()) {
-                    "Verbunden (${outcome.session.region.uppercase()})"
-                } else {
-                    "Verbunden"
+        for (account in accounts) {
+            val backoffUntil = rateLimitBackoffByAccount[account.id] ?: 0L
+            if (!force && now < backoffUntil) {
+                continue
+            }
+
+            val session = store.loadSession(account.id)
+            val outcome = app.client.fetchLatest(
+                email = account.email,
+                password = account.password,
+                initialSession = session,
+                preferredPatientId = cfg.patientId,
+                autoAcceptTou = account.autoAcceptTou,
+                nowMs = now,
+                additionalPatientIds = boundWidgetPatientIds
+            )
+
+            when (outcome) {
+                is LibreLinkUpClient.FetchOutcome.Success -> {
+                    successAccounts++
+                    store.saveSession(outcome.session, account.id)
+                    if (outcome.session.region.isNotBlank()) {
+                        successRegions.add(outcome.session.region.uppercase())
+                    }
+                    for (p in outcome.patients) {
+                        combinedPatients[p.id] = p.copy(accountId = account.id)
+                    }
+                    combinedData.putAll(outcome.patientData)
                 }
+                is LibreLinkUpClient.FetchOutcome.Error -> {
+                    store.saveSession(outcome.session, account.id)
+                    if (outcome.isRateLimited) {
+                        rateLimitBackoffByAccount[account.id] = now + 5 * 60_000L
+                    }
+                    errors.add("${account.displayLabel()}: ${outcome.message}")
+                }
+            }
+        }
+
+        if (successAccounts > 0 && combinedPatients.isNotEmpty()) {
+            val allPatientsList = combinedPatients.values.toList()
+            val primaryPatient = allPatientsList.firstOrNull { it.id == cfg.patientId && combinedData.containsKey(it.id) }
+                ?: allPatientsList.firstOrNull { combinedData.containsKey(it.id) }
+                ?: allPatientsList.first()
+            val primaryPair = combinedData[primaryPatient.id]
+
+            val statusMsg = when {
+                accounts.size > 1 && errors.isEmpty() ->
+                    "Verbunden (${accounts.size} Konten · ${allPatientsList.size} Sensoren)"
+                accounts.size > 1 && errors.isNotEmpty() ->
+                    "Teilweise verbunden ($successAccounts/${accounts.size} Konten)"
+                successRegions.isNotEmpty() ->
+                    "Verbunden (${successRegions.joinToString("/")})"
+                else -> "Verbunden"
+            }
+
+            if (primaryPair != null) {
                 store.saveReadingAndHistory(
-                    reading = outcome.latestReading,
-                    graphPoints = outcome.graphPoints,
-                    patients = outcome.patients,
-                    selectedPatient = outcome.selectedPatient,
+                    reading = primaryPair.first,
+                    graphPoints = primaryPair.second,
+                    patients = allPatientsList,
+                    selectedPatient = primaryPatient,
                     connectionState = ConnectionState.CONNECTED,
-                    statusMessage = statusMsg
+                    statusMessage = statusMsg,
+                    allPatientData = combinedData
                 )
             }
-            is LibreLinkUpClient.FetchOutcome.Error -> {
-                store.saveSession(outcome.session)
-                if (outcome.isRateLimited) {
-                    rateLimitBackoffUntilMs = now + 5 * 60_000L
-                }
-                store.updateConnectionStatus(ConnectionState.ERROR, outcome.message)
-            }
+        } else if (errors.isNotEmpty()) {
+            store.updateConnectionStatus(ConnectionState.ERROR, errors.first())
         }
 
         evaluateAlarmsAndWatchPush(System.currentTimeMillis())
@@ -238,32 +278,76 @@ class GlucoseSyncService : Service() {
     private fun evaluateAlarmsAndWatchPush(nowMs: Long) {
         val store = LibreGlanceApp.instance.store
         val state = store.currentState()
-        val decision = AlarmEvaluator.evaluate(
-            reading = state.latestReading,
-            thresholds = state.config.alarms,
-            lastAlarmType = store.getLastAlarmType(),
-            lastAlarmTimeMs = store.getLastAlarmTimeMs(),
-            snoozeUntilMs = state.snoozeUntilMs,
-            nowMs = nowMs
-        )
-        if (decision.shouldNotify) {
-            store.recordAlarmFired(decision.type, nowMs)
-            NotificationHelper.postGlucoseAlarm(
-                context = this,
-                alarmType = decision.type,
-                reading = state.latestReading,
-                state = state
-            )
-            return
-        }
+        val alarms = state.config.alarms
 
-        // Optional periodic non-alarm status push to Redmi Watch 5 (off by default)
-        val periodicMin = state.config.alarms.periodicWatchPushMinutes
-        if (periodicMin > 0 && state.config.alarms.watchForwardingEnabled && state.latestReading != null) {
-            val lastPush = store.getLastWatchPushMs()
-            if (nowMs - lastPush >= periodicMin * 60_000L) {
-                store.recordWatchPush(nowMs)
-                NotificationHelper.postWatchValueSnapshot(this, state)
+        val targets: List<PatientSnapshot> = if (alarms.monitorAllPatients && state.patients.size > 1) {
+            state.patients.mapNotNull { p -> state.patientSnapshots[p.id] }
+        } else {
+            listOfNotNull(state.snapshotForPatient(state.config.patientId))
+        }
+        if (targets.isEmpty()) return
+
+        val showPersonName = state.patients.size > 1
+        var watchDispatches = 0
+
+        for (snap in targets) {
+            val patId = snap.patient.id
+            val personLabel = if (showPersonName) snap.patient.displayName.ifBlank { null } else null
+
+            val decision = AlarmEvaluator.evaluate(
+                reading = snap.latestReading,
+                thresholds = alarms,
+                lastAlarmType = store.getLastAlarmType(patId),
+                lastAlarmTimeMs = store.getLastAlarmTimeMs(patId),
+                snoozeUntilMs = state.snoozeUntilMs,
+                nowMs = nowMs
+            )
+            if (decision.shouldNotify) {
+                if (watchDispatches > 0) {
+                    try {
+                        Thread.sleep(1500L)
+                    } catch (_: InterruptedException) {
+                    }
+                }
+                store.recordAlarmFired(decision.type, nowMs, patId)
+                if (alarms.watchForwardingEnabled) {
+                    store.recordWatchPush(nowMs, patId)
+                }
+                NotificationHelper.postGlucoseAlarm(
+                    context = this,
+                    alarmType = decision.type,
+                    reading = snap.latestReading,
+                    state = state,
+                    personKey = patId,
+                    personName = personLabel
+                )
+                watchDispatches++
+                continue
+            }
+
+            // Optional automatic periodic glucose push to Smartwatch (5 / 10 / 15 / 30 min)
+            if (AlarmEvaluator.shouldSendPeriodicWatchPush(
+                    reading = snap.latestReading,
+                    thresholds = alarms,
+                    lastPushMs = store.getLastWatchPushMs(patId),
+                    nowMs = nowMs
+                )
+            ) {
+                if (watchDispatches > 0) {
+                    try {
+                        Thread.sleep(1500L)
+                    } catch (_: InterruptedException) {
+                    }
+                }
+                store.recordWatchPush(nowMs, patId)
+                NotificationHelper.postWatchValueSnapshot(
+                    context = this,
+                    state = state,
+                    readingOverride = snap.latestReading,
+                    personKey = patId,
+                    personName = personLabel
+                )
+                watchDispatches++
             }
         }
     }

@@ -14,16 +14,18 @@ import com.libreglance.app.R
 import com.libreglance.app.model.AlarmType
 import com.libreglance.app.model.AppState
 import com.libreglance.app.model.GlucoseReading
+import com.libreglance.app.model.WatchMessageFormatter
 import com.libreglance.app.ui.MainActivity
 import com.libreglance.app.widget.WidgetRenderer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Manages separated notification channels designed for:
- *  1) Phone status-bar & lockscreen live glucose reading (silent, ongoing, local-only -> NEVER spams Redmi Watch 5)
- *  2) High-priority glucose alarms (plain text + BigTextStyle, non-ongoing, non-local-only -> reliably mirrored
- *     by Xiaomi Mi Fitness onto Redmi Watch 5 AND clearly readable on the phone lockscreen/banner)
- *  3) Optional 1-tap or periodic value push to Redmi Watch 5
+ *  1) Phone status-bar & lockscreen live glucose reading (silent, ongoing, local-only -> NEVER spams Smartwatch)
+ *  2) High-priority glucose alarms (plain text, non-ongoing, non-local-only -> reliably mirrored
+ *     by Smartwatch companion apps AND clearly readable on the phone lockscreen/banner)
+ *  3) Optional 1-tap or periodic value push to Smartwatch
  */
 object NotificationHelper {
     const val CHANNEL_LIVE = "live_glucose_status"
@@ -32,9 +34,9 @@ object NotificationHelper {
 
     const val LIVE_NOTIFICATION_ID = 1001
     private val alarmNotificationSeq = AtomicInteger(2000)
-    private var lastAlarmNotificationId: Int = -1
+    private val lastAlarmNotificationIds = ConcurrentHashMap<String, Int>()
     private val watchPushSeq = AtomicInteger(3000)
-    private var lastWatchPushId: Int = -1
+    private val lastWatchPushIds = ConcurrentHashMap<String, Int>()
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -54,7 +56,7 @@ object NotificationHelper {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
 
-        // Silent IMPORTANCE_HIGH channel: Mi Fitness mirrors it to Redmi Watch while
+        // Silent IMPORTANCE_HIGH channel: Smartwatch companion apps mirror it to the Watch while
         // AlarmMediaPlayer controls exact phone vibration (e.g. 10s) & sound (e.g. 5s Low / 0s High).
         val alarmChannel = NotificationChannel(
             CHANNEL_ALARM,
@@ -111,7 +113,7 @@ object NotificationHelper {
         val builder = NotificationCompat.Builder(context, CHANNEL_LIVE)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setLocalOnly(true) // Critical: keeps silent live statusbar icon on phone only, never spams Redmi Watch 5
+            .setLocalOnly(true) // Critical: keeps silent live statusbar icon on phone only, never spams Smartwatch
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -124,7 +126,10 @@ object NotificationHelper {
             title = "$valStr ${unit.label} ${reading.trend.symbol}  (Δ $deltaStr)"
             val ageStr = reading.formattedAgeDe()
             val snoozeNote = if (state.isSnoozed()) " · Alarme pausiert" else ""
-            body = "Libre 3 · $ageStr$snoozeNote"
+            val personPrefix = if (state.patients.size > 1 && state.config.patientName.isNotBlank()) {
+                "${state.config.patientName} · "
+            } else ""
+            body = "${personPrefix}Libre 3 · $ageStr$snoozeNote"
             val iconBmp = WidgetRenderer.renderStatusBarValueBitmap(valStr)
             builder.setSmallIcon(IconCompat.createWithBitmap(iconBmp))
             builder.setWhen(reading.timestampMs)
@@ -148,32 +153,31 @@ object NotificationHelper {
 
     /**
      * Posts a high-priority, plain-text alarm notification optimized for BOTH the Android phone
-     * (heads-up banner + lockscreen + snooze buttons) AND Redmi Watch 5 (via Mi Fitness mirroring).
+     * (heads-up banner + lockscreen + snooze buttons) AND Smartwatches (via companion app mirroring).
      */
     fun postGlucoseAlarm(
         context: Context,
         alarmType: AlarmType,
         reading: GlucoseReading?,
         state: AppState,
-        isTest: Boolean = false
+        isTest: Boolean = false,
+        personKey: String = "default",
+        personName: String? = null
     ) {
         ensureChannels(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val unit = state.config.unit
 
         val valueOnly = reading?.let { unit.formatValue(it.mgDl) } ?: "---"
-        val watchNumber = state.config.alarms.watchDisplayStyle.formatValue(valueOnly)
-
-        // Senior-friendly watch layout: big number ONLY (no unit, no delta, no clutter)
-        val title = when (alarmType) {
-            AlarmType.STALE -> "KEIN WERT"
-            else -> "$watchNumber  ${alarmType.titleDe}"
-        }
-
-        val body = when (alarmType) {
-            AlarmType.STALE -> "${reading?.ageMinutes() ?: state.config.alarms.staleMinutes} Min"
-            else -> watchNumber
-        }
+        val watchText = WatchMessageFormatter.formatAlarm(
+            alarmType = alarmType,
+            reading = reading,
+            unit = unit,
+            thresholds = state.config.alarms,
+            personName = personName
+        )
+        val title = watchText.title
+        val body = watchText.body
 
         val badgeColor = when (alarmType) {
             AlarmType.VERY_LOW, AlarmType.VERY_HIGH -> 0xFFEF4444.toInt()
@@ -186,18 +190,22 @@ object NotificationHelper {
         )
 
         val appCtx = context.applicationContext
+        val key = personKey.ifBlank { "default" }
         val emitSingleAlarmNotification = {
-            if (lastAlarmNotificationId > 0) {
-                nm.cancel(lastAlarmNotificationId)
+            lastAlarmNotificationIds[key]?.let { prevId ->
+                if (prevId > 0) nm.cancel(prevId)
             }
             val notifId = alarmNotificationSeq.incrementAndGet()
-            lastAlarmNotificationId = notifId
+            lastAlarmNotificationIds[key] = notifId
 
             val openAppIntent = PendingIntent.getActivity(
                 appCtx,
                 notifId,
                 Intent(appCtx, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    if (key != "default") {
+                        putExtra(MainActivity.EXTRA_PATIENT_ID, key)
+                    }
                 },
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
@@ -257,7 +265,7 @@ object NotificationHelper {
             nm.notify(notifId, notification)
         }
 
-        // Send immediate first pulse, then repeat every 2.5s so Redmi Watch 5 vibrates for ~vibrateSec
+        // Send immediate first pulse, then repeat every 2.5s so Smartwatch vibrates for ~vibrateSec
         emitSingleAlarmNotification()
         val (vibrateSec, _) = AlarmMediaPlayer.durationsFor(alarmType, state.config.alarms)
         if (state.config.alarms.watchForwardingEnabled && vibrateSec > 2) {
@@ -269,42 +277,63 @@ object NotificationHelper {
     }
 
     /**
-     * Sends a senior-friendly value-only notification (no unit, no extra text)
-     * so Redmi Watch 5 displays ONLY the glucose number in large bold text.
+     * Sends a senior-friendly notification (value + trend + optional HIGH/LOW status)
+     * optimized for Smartwatch mirroring.
      */
-    fun postWatchValueSnapshot(context: Context, state: AppState) {
-        val reading = state.latestReading ?: return
+    fun postWatchValueSnapshot(
+        context: Context,
+        state: AppState,
+        readingOverride: GlucoseReading? = null,
+        personKey: String = "default",
+        personName: String? = null
+    ) {
+        val reading = readingOverride ?: state.latestReading ?: return
         ensureChannels(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val unit = state.config.unit
 
-        if (lastWatchPushId > 0) {
-            nm.cancel(lastWatchPushId)
+        val key = personKey.ifBlank { "default" }
+        lastWatchPushIds[key]?.let { prevId ->
+            if (prevId > 0) nm.cancel(prevId)
         }
         val notifId = watchPushSeq.incrementAndGet()
-        lastWatchPushId = notifId
+        lastWatchPushIds[key] = notifId
 
         val openAppIntent = PendingIntent.getActivity(
             context,
             notifId,
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (key != "default") {
+                    putExtra(MainActivity.EXTRA_PATIENT_ID, key)
+                }
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
         val valueOnly = unit.formatValue(reading.mgDl)
-        val watchNumber = state.config.alarms.watchDisplayStyle.formatValue(valueOnly)
+        val watchText = WatchMessageFormatter.formatSnapshot(
+            reading = reading,
+            unit = unit,
+            thresholds = state.config.alarms,
+            personName = personName
+        )
+        val accentColor = when {
+            reading.isStale(staleMinutes = 10) -> 0xFF94A3B8.toInt()
+            reading.mgDl <= state.config.alarms.veryLowMgDl || reading.mgDl >= state.config.alarms.veryHighMgDl -> 0xFFEF4444.toInt()
+            reading.mgDl <= state.config.alarms.lowMgDl || reading.mgDl >= state.config.alarms.highMgDl -> 0xFFF59E0B.toInt()
+            else -> 0xFF22C55E.toInt()
+        }
         val largeBadge = WidgetRenderer.renderLargeValueBadgeBitmap(
             text = valueOnly,
-            accentColorArgb = state.classifyColorArgb()
+            accentColorArgb = accentColor
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_WATCH_PUSH)
             .setSmallIcon(R.drawable.ic_glucose_status)
             .setLargeIcon(largeBadge)
-            .setContentTitle(watchNumber)
-            .setContentText(watchNumber)
+            .setContentTitle(watchText.title)
+            .setContentText(watchText.body)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

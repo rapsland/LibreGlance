@@ -10,7 +10,9 @@ import com.libreglance.app.model.ConnectionState
 import com.libreglance.app.model.GlucosePoint
 import com.libreglance.app.model.GlucoseReading
 import com.libreglance.app.model.GlucoseUnit
+import com.libreglance.app.model.LibreAccount
 import com.libreglance.app.model.PatientInfo
+import com.libreglance.app.model.PatientSnapshot
 import com.libreglance.app.model.TrendArrow
 import com.libreglance.app.model.WatchDisplayStyle
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,46 +32,219 @@ class GlucoseStore(context: Context) {
     fun currentState(): AppState = _state.value
 
     @Synchronized
-    fun loadSession(): LibreLinkUpClient.SessionState {
+    fun loadSession(accountId: String = AppConfig.PRIMARY_ACCOUNT_ID): LibreLinkUpClient.SessionState {
+        val acc = _state.value.config.effectiveAccounts().firstOrNull { it.id == accountId }
+        val prefix = accountKeyPrefix(accountId)
+        val hasScoped = prefs.contains("${prefix}tok_enc") || prefs.contains("${prefix}uid") || prefs.contains("${prefix}region")
+        if (!hasScoped && accountId == AppConfig.PRIMARY_ACCOUNT_ID) {
+            return LibreLinkUpClient.SessionState(
+                token = SecureCrypto.decrypt(prefs.getString(KEY_TOKEN, "").orEmpty()),
+                tokenExpireMs = prefs.getLong(KEY_TOKEN_EXPIRE, 0L),
+                userId = prefs.getString(KEY_USER_ID, "").orEmpty(),
+                region = prefs.getString(KEY_REGION, acc?.region.orEmpty()).orEmpty(),
+                topLevelDomain = prefs.getString(KEY_TLD, acc?.topLevelDomain ?: "io").orEmpty().ifBlank { "io" },
+                apiVersion = prefs.getString(KEY_API_VERSION, acc?.apiVersion ?: LibreLinkUpClient.DEFAULT_VERSION)
+                    .orEmpty().ifBlank { LibreLinkUpClient.DEFAULT_VERSION }
+            )
+        }
         return LibreLinkUpClient.SessionState(
-            token = SecureCrypto.decrypt(prefs.getString(KEY_TOKEN, "").orEmpty()),
-            tokenExpireMs = prefs.getLong(KEY_TOKEN_EXPIRE, 0L),
-            userId = prefs.getString(KEY_USER_ID, "").orEmpty(),
-            region = prefs.getString(KEY_REGION, "").orEmpty(),
-            topLevelDomain = prefs.getString(KEY_TLD, "io").orEmpty().ifBlank { "io" },
-            apiVersion = prefs.getString(KEY_API_VERSION, LibreLinkUpClient.DEFAULT_VERSION)
+            token = SecureCrypto.decrypt(prefs.getString("${prefix}tok_enc", "").orEmpty()),
+            tokenExpireMs = prefs.getLong("${prefix}tok_exp", 0L),
+            userId = prefs.getString("${prefix}uid", "").orEmpty(),
+            region = prefs.getString("${prefix}region", acc?.region.orEmpty()).orEmpty(),
+            topLevelDomain = prefs.getString("${prefix}tld", acc?.topLevelDomain ?: "io").orEmpty().ifBlank { "io" },
+            apiVersion = prefs.getString("${prefix}ver", acc?.apiVersion ?: LibreLinkUpClient.DEFAULT_VERSION)
                 .orEmpty().ifBlank { LibreLinkUpClient.DEFAULT_VERSION }
         )
     }
 
     @Synchronized
-    fun saveSession(session: LibreLinkUpClient.SessionState) {
-        prefs.edit()
-            .putString(KEY_TOKEN, SecureCrypto.encrypt(session.token))
-            .putLong(KEY_TOKEN_EXPIRE, session.tokenExpireMs)
-            .putString(KEY_USER_ID, session.userId)
-            .putString(KEY_REGION, session.region)
-            .putString(KEY_TLD, session.topLevelDomain)
-            .putString(KEY_API_VERSION, session.apiVersion)
-            .apply()
+    fun saveSession(session: LibreLinkUpClient.SessionState, accountId: String = AppConfig.PRIMARY_ACCOUNT_ID) {
+        val prefix = accountKeyPrefix(accountId)
+        prefs.edit().apply {
+            putString("${prefix}tok_enc", SecureCrypto.encrypt(session.token))
+            putLong("${prefix}tok_exp", session.tokenExpireMs)
+            putString("${prefix}uid", session.userId)
+            putString("${prefix}region", session.region)
+            putString("${prefix}tld", session.topLevelDomain)
+            putString("${prefix}ver", session.apiVersion)
+            if (accountId == AppConfig.PRIMARY_ACCOUNT_ID) {
+                putString(KEY_TOKEN, SecureCrypto.encrypt(session.token))
+                putLong(KEY_TOKEN_EXPIRE, session.tokenExpireMs)
+                putString(KEY_USER_ID, session.userId)
+                putString(KEY_REGION, session.region)
+                putString(KEY_TLD, session.topLevelDomain)
+                putString(KEY_API_VERSION, session.apiVersion)
+            }
+        }.apply()
 
         val cur = _state.value
+        val updatedAccounts = cur.config.accounts.map { acc ->
+            if (acc.id == accountId) {
+                acc.copy(
+                    region = session.region,
+                    topLevelDomain = session.topLevelDomain,
+                    apiVersion = session.apiVersion
+                )
+            } else acc
+        }
+        val firstAcc = updatedAccounts.firstOrNull()
         _state.value = cur.copy(
             config = cur.config.copy(
-                region = session.region,
-                topLevelDomain = session.topLevelDomain,
-                apiVersion = session.apiVersion
+                accounts = updatedAccounts,
+                region = if (firstAcc != null) firstAcc.region else session.region,
+                topLevelDomain = if (firstAcc != null) firstAcc.topLevelDomain else session.topLevelDomain,
+                apiVersion = if (firstAcc != null) firstAcc.apiVersion else session.apiVersion
             )
         )
     }
 
     @Synchronized
-    fun clearSession() {
-        prefs.edit()
-            .remove(KEY_TOKEN)
-            .remove(KEY_TOKEN_EXPIRE)
-            .remove(KEY_USER_ID)
-            .apply()
+    fun clearSession(accountId: String? = null) {
+        val targets = if (accountId != null) {
+            listOf(accountId)
+        } else {
+            val ids = _state.value.config.effectiveAccounts().map { it.id }.toMutableSet()
+            ids.add(AppConfig.PRIMARY_ACCOUNT_ID)
+            ids.toList()
+        }
+        prefs.edit().apply {
+            for (id in targets) {
+                val prefix = accountKeyPrefix(id)
+                remove("${prefix}tok_enc")
+                remove("${prefix}tok_exp")
+                remove("${prefix}uid")
+                if (id == AppConfig.PRIMARY_ACCOUNT_ID) {
+                    remove(KEY_TOKEN)
+                    remove(KEY_TOKEN_EXPIRE)
+                    remove(KEY_USER_ID)
+                }
+            }
+        }.apply()
+    }
+
+    @Synchronized
+    fun upsertAccount(account: LibreAccount): LibreAccount {
+        val cleanId = account.id.trim().ifEmpty { "acc_${System.currentTimeMillis()}" }
+        val normalized = account.copy(
+            id = cleanId,
+            label = account.label.trim(),
+            email = account.email.trim(),
+            region = account.region.trim().lowercase(),
+            topLevelDomain = account.topLevelDomain.trim().lowercase().ifEmpty { "io" },
+            apiVersion = account.apiVersion.trim().ifEmpty { LibreLinkUpClient.DEFAULT_VERSION }
+        )
+
+        val currentAccounts = _state.value.config.effectiveAccounts().toMutableList()
+        val existingIdx = currentAccounts.indexOfFirst { it.id == cleanId }
+        val existing = if (existingIdx >= 0) currentAccounts[existingIdx] else null
+        val credsChanged = existing == null ||
+            existing.email != normalized.email ||
+            existing.password != normalized.password ||
+            existing.topLevelDomain != normalized.topLevelDomain ||
+            existing.region != normalized.region
+
+        if (existingIdx >= 0) {
+            currentAccounts[existingIdx] = normalized
+        } else {
+            currentAccounts.add(normalized)
+        }
+
+        if (credsChanged) {
+            clearSession(cleanId)
+        }
+
+        persistAccounts(currentAccounts)
+        val primary = currentAccounts.first()
+        updateConfig {
+            it.copy(
+                accounts = currentAccounts,
+                email = primary.email,
+                password = primary.password,
+                region = primary.region,
+                topLevelDomain = primary.topLevelDomain,
+                apiVersion = primary.apiVersion,
+                autoAcceptTou = primary.autoAcceptTou,
+                demoMode = false,
+                serviceEnabled = true
+            )
+        }
+        return normalized
+    }
+
+    @Synchronized
+    fun removeAccount(accountId: String) {
+        val currentAccounts = _state.value.config.effectiveAccounts().filterNot { it.id == accountId }
+        clearSession(accountId)
+        val prefix = accountKeyPrefix(accountId)
+        prefs.edit().apply {
+            remove("${prefix}label")
+            remove("${prefix}email")
+            remove("${prefix}pw_enc")
+            remove("${prefix}region")
+            remove("${prefix}tld")
+            remove("${prefix}ver")
+            remove("${prefix}tou")
+        }.apply()
+        persistAccounts(currentAccounts)
+
+        val cur = _state.value
+        val remainingPatients = cur.patients.filterNot { it.accountId == accountId }
+        val remainingSnapshots = cur.patientSnapshots.filterKeys { pid ->
+            remainingPatients.any { it.id == pid }
+        }
+        val primary = currentAccounts.firstOrNull()
+        val nextActivePatient = remainingPatients.firstOrNull { it.id == cur.config.patientId }
+            ?: remainingPatients.firstOrNull()
+        val nextSnap = nextActivePatient?.let { remainingSnapshots[it.id] }
+
+        prefs.edit().apply {
+            putString(KEY_PATIENTS_META, encodePatients(remainingPatients))
+            putString(KEY_PATIENT_ID, nextActivePatient?.id.orEmpty())
+            putString(KEY_PATIENT_NAME, nextActivePatient?.displayName.orEmpty())
+            if (primary == null) {
+                putString(KEY_EMAIL, "")
+                putString(KEY_PASSWORD, "")
+            }
+        }.apply()
+
+        val updatedCfg = cur.config.copy(
+            accounts = currentAccounts,
+            email = primary?.email.orEmpty(),
+            password = primary?.password.orEmpty(),
+            region = primary?.region.orEmpty(),
+            topLevelDomain = primary?.topLevelDomain ?: "io",
+            apiVersion = primary?.apiVersion ?: LibreLinkUpClient.DEFAULT_VERSION,
+            autoAcceptTou = primary?.autoAcceptTou ?: true,
+            patientId = nextActivePatient?.id.orEmpty(),
+            patientName = nextActivePatient?.displayName.orEmpty(),
+            serviceEnabled = if (currentAccounts.isEmpty()) false else cur.config.serviceEnabled
+        )
+        _state.value = cur.copy(
+            config = updatedCfg,
+            patients = remainingPatients,
+            patientSnapshots = remainingSnapshots,
+            latestReading = nextSnap?.latestReading,
+            history = nextSnap?.history.orEmpty(),
+            connectionState = if (currentAccounts.isEmpty()) ConnectionState.IDLE else cur.connectionState,
+            statusMessage = if (currentAccounts.isEmpty()) "Kein LibreLinkUp-Konto verbunden" else cur.statusMessage
+        )
+    }
+
+    private fun persistAccounts(accounts: List<LibreAccount>) {
+        prefs.edit().apply {
+            putString(KEY_ACCOUNT_IDS, accounts.joinToString("\n") { it.id })
+            for (acc in accounts) {
+                val p = accountKeyPrefix(acc.id)
+                putString("${p}label", acc.label)
+                putString("${p}email", acc.email)
+                putString("${p}pw_enc", SecureCrypto.encrypt(acc.password))
+                putString("${p}region", acc.region)
+                putString("${p}tld", acc.topLevelDomain)
+                putString("${p}ver", acc.apiVersion)
+                putBoolean("${p}tou", acc.autoAcceptTou)
+            }
+        }.apply()
     }
 
     @Synchronized
@@ -96,6 +271,8 @@ class GlucoseStore(context: Context) {
 
             val a = updated.alarms
             putBoolean(KEY_ALARM_ENABLED, a.enabled)
+            putBoolean(KEY_ALARM_LOW_ENABLED, a.lowAlarmEnabled)
+            putBoolean(KEY_ALARM_HIGH_ENABLED, a.highAlarmEnabled)
             putInt(KEY_ALARM_VERY_LOW, a.veryLowMgDl)
             putInt(KEY_ALARM_LOW, a.lowMgDl)
             putInt(KEY_ALARM_HIGH, a.highMgDl)
@@ -105,6 +282,7 @@ class GlucoseStore(context: Context) {
             putInt(KEY_ALARM_REPEAT_MIN, a.repeatMinutes)
             putBoolean(KEY_WATCH_FORWARD, a.watchForwardingEnabled)
             putInt(KEY_WATCH_PERIODIC_MIN, a.periodicWatchPushMinutes)
+            putBoolean(KEY_MONITOR_ALL_PATIENTS, a.monitorAllPatients)
             putString(KEY_WATCH_STYLE, a.watchDisplayStyle.name)
             putInt(KEY_LOW_VIB_SEC, a.lowVibrateSeconds.coerceIn(0, 30))
             putInt(KEY_LOW_SND_SEC, a.lowSoundSeconds.coerceIn(0, 30))
@@ -138,28 +316,97 @@ class GlucoseStore(context: Context) {
         patients: List<PatientInfo>,
         selectedPatient: PatientInfo?,
         connectionState: ConnectionState,
-        statusMessage: String
+        statusMessage: String,
+        allPatientData: Map<String, Pair<GlucoseReading, List<GlucosePoint>>> = emptyMap()
     ) {
-        val cutoff = System.currentTimeMillis() - HISTORY_RETENTION_MS
-        val mergedMap = LinkedHashMap<Long, GlucosePoint>()
-        for (p in _state.value.history) {
-            if (p.timestampMs >= cutoff) mergedMap[p.timestampMs] = p
-        }
-        for (p in graphPoints) {
-            if (p.timestampMs >= cutoff) mergedMap[p.timestampMs] = p
-        }
-        mergedMap[reading.timestampMs] = GlucosePoint(reading.timestampMs, reading.mgDl)
-        val mergedHistory = mergedMap.values.sortedBy { it.timestampMs }.takeLast(360)
+        val now = System.currentTimeMillis()
+        val cutoff = now - HISTORY_RETENTION_MS
+        val effectivePatients = if (patients.isNotEmpty()) patients else _state.value.patients
 
-        prefs.edit().apply {
+        val updatedSnapshots = LinkedHashMap<String, PatientSnapshot>(_state.value.patientSnapshots)
+
+        fun mergeAndSavePatient(
+            editor: SharedPreferences.Editor,
+            patient: PatientInfo,
+            patReading: GlucoseReading,
+            patGraphPoints: List<GlucosePoint>
+        ): Pair<GlucoseReading, List<GlucosePoint>> {
+            val prevHist = updatedSnapshots[patient.id]?.history.orEmpty()
+            val mergedMap = LinkedHashMap<Long, GlucosePoint>()
+            for (p in prevHist) {
+                if (p.timestampMs >= cutoff) mergedMap[p.timestampMs] = p
+            }
+            for (p in patGraphPoints) {
+                if (p.timestampMs >= cutoff) mergedMap[p.timestampMs] = p
+            }
+            mergedMap[patReading.timestampMs] = GlucosePoint(patReading.timestampMs, patReading.mgDl)
+            val merged = mergedMap.values.sortedBy { it.timestampMs }.takeLast(1500)
+
+            val prefix = patientKeyPrefix(patient.id)
+            editor.putInt("${prefix}mgdl", patReading.mgDl)
+            editor.putLong("${prefix}ts", patReading.timestampMs)
+            editor.putInt("${prefix}trend", patReading.trend.code)
+            if (patReading.deltaMgDl != null) editor.putInt("${prefix}delta", patReading.deltaMgDl) else editor.remove("${prefix}delta")
+            editor.putString("${prefix}serial", patReading.sensorSerial)
+            editor.putLong("${prefix}start", patReading.sensorStartEpochSec)
+            editor.putLong("${prefix}sync", now)
+            editor.putString("${prefix}hist", encodeHistory(merged))
+
+            updatedSnapshots[patient.id] = PatientSnapshot(
+                patient = patient,
+                latestReading = patReading,
+                history = merged,
+                lastSyncMs = now
+            )
+            return patReading to merged
+        }
+
+        val editor = prefs.edit()
+
+        val selectedMergedHistory: List<GlucosePoint>
+        if (selectedPatient != null) {
+            selectedMergedHistory = mergeAndSavePatient(editor, selectedPatient, reading, graphPoints).second
+        } else {
+            val mergedMap = LinkedHashMap<Long, GlucosePoint>()
+            for (p in _state.value.history) {
+                if (p.timestampMs >= cutoff) mergedMap[p.timestampMs] = p
+            }
+            for (p in graphPoints) {
+                if (p.timestampMs >= cutoff) mergedMap[p.timestampMs] = p
+            }
+            mergedMap[reading.timestampMs] = GlucosePoint(reading.timestampMs, reading.mgDl)
+            selectedMergedHistory = mergedMap.values.sortedBy { it.timestampMs }.takeLast(1500)
+        }
+
+        // Save all additional patients fetched in the same sync cycle
+        for ((patId, pair) in allPatientData) {
+            if (patId == selectedPatient?.id) continue
+            val patInfo = effectivePatients.firstOrNull { it.id == patId } ?: continue
+            mergeAndSavePatient(editor, patInfo, pair.first, pair.second)
+        }
+
+        // Ensure every known patient has at least a metadata entry in snapshots
+        for (p in effectivePatients) {
+            val existing = updatedSnapshots[p.id]
+            if (existing != null) {
+                updatedSnapshots[p.id] = existing.copy(patient = p)
+            } else {
+                updatedSnapshots[p.id] = PatientSnapshot(patient = p)
+            }
+        }
+
+        editor.apply {
             putInt(KEY_LAST_MGDL, reading.mgDl)
             putLong(KEY_LAST_TS, reading.timestampMs)
             putInt(KEY_LAST_TREND, reading.trend.code)
             if (reading.deltaMgDl != null) putInt(KEY_LAST_DELTA, reading.deltaMgDl) else remove(KEY_LAST_DELTA)
             putString(KEY_LAST_SERIAL, reading.sensorSerial)
             putLong(KEY_LAST_SENSOR_START, reading.sensorStartEpochSec)
-            putLong(KEY_LAST_SYNC, System.currentTimeMillis())
-            putString(KEY_HISTORY_CSV, encodeHistory(mergedHistory))
+            putLong(KEY_LAST_SYNC, now)
+            putString(KEY_HISTORY_CSV, encodeHistory(selectedMergedHistory))
+            if (effectivePatients.isNotEmpty()) {
+                putString(KEY_PATIENTS_META, encodePatients(effectivePatients))
+            }
             if (selectedPatient != null) {
                 putString(KEY_PATIENT_ID, selectedPatient.id)
                 putString(KEY_PATIENT_NAME, selectedPatient.displayName)
@@ -178,12 +425,94 @@ class GlucoseStore(context: Context) {
         _state.value = _state.value.copy(
             config = updatedConfig,
             latestReading = reading,
-            history = mergedHistory,
-            patients = if (patients.isNotEmpty()) patients else _state.value.patients,
+            history = selectedMergedHistory,
+            patients = effectivePatients,
+            patientSnapshots = updatedSnapshots,
             connectionState = connectionState,
             statusMessage = statusMessage,
-            lastSyncMs = System.currentTimeMillis()
+            lastSyncMs = now
         )
+    }
+
+    @Synchronized
+    fun selectActivePatient(patientId: String) {
+        val cur = _state.value
+        val target = cur.patients.firstOrNull { it.id == patientId } ?: return
+        val snap = cur.patientSnapshots[patientId]
+        val updatedConfig = cur.config.copy(
+            patientId = target.id,
+            patientName = target.displayName
+        )
+        prefs.edit().apply {
+            putString(KEY_PATIENT_ID, target.id)
+            putString(KEY_PATIENT_NAME, target.displayName)
+            val r = snap?.latestReading
+            if (r != null) {
+                putInt(KEY_LAST_MGDL, r.mgDl)
+                putLong(KEY_LAST_TS, r.timestampMs)
+                putInt(KEY_LAST_TREND, r.trend.code)
+                if (r.deltaMgDl != null) putInt(KEY_LAST_DELTA, r.deltaMgDl) else remove(KEY_LAST_DELTA)
+                putString(KEY_LAST_SERIAL, r.sensorSerial)
+                putLong(KEY_LAST_SENSOR_START, r.sensorStartEpochSec)
+                putString(KEY_HISTORY_CSV, encodeHistory(snap.history))
+            }
+        }.apply()
+
+        _state.value = cur.copy(
+            config = updatedConfig,
+            latestReading = snap?.latestReading ?: cur.latestReading,
+            history = snap?.history ?: cur.history
+        )
+    }
+
+    @Synchronized
+    fun setWidgetPatientId(widgetId: Int, patientId: String) {
+        val clean = patientId.trim()
+        prefs.edit().apply {
+            if (clean.isEmpty()) remove("$KEY_WIDGET_PATIENT_PREFIX$widgetId")
+            else putString("$KEY_WIDGET_PATIENT_PREFIX$widgetId", clean)
+        }.apply()
+    }
+
+    @Synchronized
+    fun getWidgetPatientId(widgetId: Int): String {
+        return prefs.getString("$KEY_WIDGET_PATIENT_PREFIX$widgetId", "").orEmpty()
+    }
+
+    @Synchronized
+    fun hasWidgetBinding(widgetId: Int): Boolean {
+        return prefs.contains("$KEY_WIDGET_PATIENT_PREFIX$widgetId")
+    }
+
+    @Synchronized
+    fun clearWidgetConfig(widgetId: Int) {
+        prefs.edit().remove("$KEY_WIDGET_PATIENT_PREFIX$widgetId").apply()
+    }
+
+    @Synchronized
+    fun getAllBoundWidgetPatientIds(): Set<String> {
+        val result = LinkedHashSet<String>()
+        for ((k, v) in prefs.all) {
+            if (k.startsWith(KEY_WIDGET_PATIENT_PREFIX)) {
+                val id = (v as? String)?.trim().orEmpty()
+                if (id.isNotEmpty()) result.add(id)
+            }
+        }
+        return result
+    }
+
+    @Synchronized
+    fun setPendingPinPatientId(patientId: String?) {
+        val clean = patientId?.trim().orEmpty()
+        prefs.edit().putString(KEY_PENDING_PIN_PATIENT, clean).apply()
+    }
+
+    @Synchronized
+    fun consumePendingPinPatientId(): String? {
+        if (!prefs.contains(KEY_PENDING_PIN_PATIENT)) return null
+        val value = prefs.getString(KEY_PENDING_PIN_PATIENT, "").orEmpty()
+        prefs.edit().remove(KEY_PENDING_PIN_PATIENT).apply()
+        return value
     }
 
     @Synchronized
@@ -194,94 +523,155 @@ class GlucoseStore(context: Context) {
     }
 
     @Synchronized
-    fun getLastAlarmType(): AlarmType {
-        val name = prefs.getString(KEY_LAST_ALARM_TYPE, AlarmType.NONE.name).orEmpty()
+    fun getLastAlarmType(patientId: String = ""): AlarmType {
+        val key = if (patientId.isBlank()) KEY_LAST_ALARM_TYPE else "${patientKeyPrefix(patientId)}last_alarm_type"
+        val fallback = if (patientId.isBlank()) AlarmType.NONE.name else prefs.getString(KEY_LAST_ALARM_TYPE, AlarmType.NONE.name)
+        val name = prefs.getString(key, if (prefs.contains(key)) AlarmType.NONE.name else fallback).orEmpty()
         return AlarmType.entries.firstOrNull { it.name == name } ?: AlarmType.NONE
     }
 
     @Synchronized
-    fun getLastAlarmTimeMs(): Long = prefs.getLong(KEY_LAST_ALARM_TIME, 0L)
-
-    @Synchronized
-    fun recordAlarmFired(type: AlarmType, nowMs: Long = System.currentTimeMillis()) {
-        prefs.edit()
-            .putString(KEY_LAST_ALARM_TYPE, type.name)
-            .putLong(KEY_LAST_ALARM_TIME, nowMs)
-            .apply()
+    fun getLastAlarmTimeMs(patientId: String = ""): Long {
+        if (patientId.isBlank()) return prefs.getLong(KEY_LAST_ALARM_TIME, 0L)
+        val key = "${patientKeyPrefix(patientId)}last_alarm_time"
+        return if (prefs.contains(key)) prefs.getLong(key, 0L) else 0L
     }
 
     @Synchronized
-    fun getLastWatchPushMs(): Long = prefs.getLong(KEY_LAST_WATCH_PUSH, 0L)
+    fun recordAlarmFired(type: AlarmType, nowMs: Long = System.currentTimeMillis(), patientId: String = "") {
+        prefs.edit().apply {
+            if (patientId.isNotBlank()) {
+                val prefix = patientKeyPrefix(patientId)
+                putString("${prefix}last_alarm_type", type.name)
+                putLong("${prefix}last_alarm_time", nowMs)
+            }
+            putString(KEY_LAST_ALARM_TYPE, type.name)
+            putLong(KEY_LAST_ALARM_TIME, nowMs)
+        }.apply()
+    }
 
     @Synchronized
-    fun recordWatchPush(nowMs: Long = System.currentTimeMillis()) {
-        prefs.edit().putLong(KEY_LAST_WATCH_PUSH, nowMs).apply()
+    fun getLastWatchPushMs(patientId: String = ""): Long {
+        if (patientId.isBlank()) return prefs.getLong(KEY_LAST_WATCH_PUSH, 0L)
+        val key = "${patientKeyPrefix(patientId)}last_watch_push"
+        return if (prefs.contains(key)) prefs.getLong(key, 0L) else 0L
+    }
+
+    @Synchronized
+    fun recordWatchPush(nowMs: Long = System.currentTimeMillis(), patientId: String = "") {
+        prefs.edit().apply {
+            if (patientId.isNotBlank()) {
+                putLong("${patientKeyPrefix(patientId)}last_watch_push", nowMs)
+            }
+            putLong(KEY_LAST_WATCH_PUSH, nowMs)
+        }.apply()
     }
 
     /**
-     * Generates realistic FreeStyle Libre 3 demo data so the user can test
-     * home screen widgets, status bar icon, and Redmi Watch 5 notifications immediately.
+     * Generates realistic FreeStyle Libre 3 demo data (2 demo persons) so the user can test
+     * multi-person home screen widgets, status bar icon, and Smartwatch notifications immediately.
      */
     @Synchronized
     fun loadDemoData(targetMgDl: Int = 116): GlucoseReading {
         val now = System.currentTimeMillis()
-        val points = ArrayList<GlucosePoint>()
-        for (i in 36 downTo 1) {
-            val ts = now - i * 5 * 60_000L
-            val wave = (sin(i / 4.5) * 26.0).roundToInt()
-            val v = (targetMgDl - 8 + wave).coerceIn(52, 260)
-            points.add(GlucosePoint(ts, v))
+        fun buildDemoPair(baseMgDl: Int, phaseOffset: Double, serial: String): Pair<GlucoseReading, List<GlucosePoint>> {
+            val pts = ArrayList<GlucosePoint>()
+            for (i in 288 downTo 1) {
+                val ts = now - i * 5 * 60_000L
+                val wave = (sin(i / 14.0 + phaseOffset) * 32.0 + sin(i / 5.0) * 10.0).roundToInt()
+                val v = (baseMgDl - 8 + wave).coerceIn(52, 260)
+                pts.add(GlucosePoint(ts, v))
+            }
+            val prev = pts.last().mgDl
+            val delta = baseMgDl - prev
+            val trend = when {
+                delta <= -6 -> TrendArrow.FALLING_FAST
+                delta <= -2 -> TrendArrow.FALLING
+                delta >= 6 -> TrendArrow.RISING_FAST
+                delta >= 2 -> TrendArrow.RISING
+                else -> TrendArrow.STABLE
+            }
+            val reading = GlucoseReading(
+                mgDl = baseMgDl,
+                timestampMs = now - 25_000L,
+                trend = trend,
+                deltaMgDl = delta,
+                sensorSerial = serial,
+                sensorStartEpochSec = (now / 1000L) - (5L * 86_400L),
+                receivedAtMs = now
+            )
+            pts.add(GlucosePoint(reading.timestampMs, reading.mgDl))
+            return reading to pts
         }
-        val prev = points.last().mgDl
-        val delta = targetMgDl - prev
-        val trend = when {
-            delta <= -6 -> TrendArrow.FALLING_FAST
-            delta <= -2 -> TrendArrow.FALLING
-            delta >= 6 -> TrendArrow.RISING_FAST
-            delta >= 2 -> TrendArrow.RISING
-            else -> TrendArrow.STABLE
-        }
-        val reading = GlucoseReading(
-            mgDl = targetMgDl,
-            timestampMs = now - 25_000L,
-            trend = trend,
-            deltaMgDl = delta,
-            sensorSerial = "LIBRE3-DEMO",
-            sensorStartEpochSec = (now / 1000L) - (5L * 86_400L),
-            receivedAtMs = now
-        )
-        points.add(GlucosePoint(reading.timestampMs, reading.mgDl))
+
+        val p1 = PatientInfo("demo", "Max (Demo)")
+        val p2 = PatientInfo("demo_2", "Anna (Demo)")
+        val activeId = _state.value.config.patientId.takeIf { it == p2.id } ?: p1.id
+
+        val pair1 = buildDemoPair(if (activeId == p1.id) targetMgDl else 116, 0.0, "LIBRE3-DEMO-1")
+        val pair2 = buildDemoPair(if (activeId == p2.id) targetMgDl else 164, 1.8, "LIBRE3-DEMO-2")
+        val activePatient = if (activeId == p2.id) p2 else p1
+        val activePair = if (activeId == p2.id) pair2 else pair1
+
         updateConfig { it.copy(demoMode = true) }
         saveReadingAndHistory(
-            reading = reading,
-            graphPoints = points,
-            patients = listOf(PatientInfo("demo", "Demo-Sensor (Libre 3)")),
-            selectedPatient = PatientInfo("demo", "Demo-Sensor (Libre 3)"),
+            reading = activePair.first,
+            graphPoints = activePair.second,
+            patients = listOf(p1, p2),
+            selectedPatient = activePatient,
             connectionState = ConnectionState.DEMO,
-            statusMessage = "Demo-Modus aktiv (Testdaten)"
+            statusMessage = "Demo-Modus aktiv (Testdaten)",
+            allPatientData = mapOf(p1.id to pair1, p2.id to pair2)
         )
-        return reading
+        return activePair.first
     }
 
     private fun loadInitialState(): AppState {
         val unitName = prefs.getString(KEY_UNIT, GlucoseUnit.MG_DL.name)
         val unit = GlucoseUnit.entries.firstOrNull { it.name == unitName } ?: GlucoseUnit.MG_DL
+        val legacyEmail = prefs.getString(KEY_EMAIL, "").orEmpty()
+        val legacyPassword = SecureCrypto.decrypt(prefs.getString(KEY_PASSWORD, "").orEmpty())
+        val legacyRegion = prefs.getString(KEY_REGION, "").orEmpty()
+        val legacyTld = prefs.getString(KEY_TLD, "io").orEmpty().ifBlank { "io" }
+        val legacyApiVer = prefs.getString(KEY_API_VERSION, LibreLinkUpClient.DEFAULT_VERSION)
+            .orEmpty().ifBlank { LibreLinkUpClient.DEFAULT_VERSION }
+        val legacyAutoTou = prefs.getBoolean(KEY_AUTO_TOU, true)
+
+        val loadedAccounts = loadSavedAccounts().ifEmpty {
+            if (legacyEmail.isNotBlank() && legacyPassword.isNotBlank()) {
+                listOf(
+                    LibreAccount(
+                        id = AppConfig.PRIMARY_ACCOUNT_ID,
+                        email = legacyEmail,
+                        password = legacyPassword,
+                        region = legacyRegion,
+                        topLevelDomain = legacyTld,
+                        apiVersion = legacyApiVer,
+                        autoAcceptTou = legacyAutoTou
+                    )
+                )
+            } else emptyList()
+        }
+        val firstAcc = loadedAccounts.firstOrNull()
+
         val config = AppConfig(
-            email = prefs.getString(KEY_EMAIL, "").orEmpty(),
-            password = SecureCrypto.decrypt(prefs.getString(KEY_PASSWORD, "").orEmpty()),
-            region = prefs.getString(KEY_REGION, "").orEmpty(),
-            topLevelDomain = prefs.getString(KEY_TLD, "io").orEmpty().ifBlank { "io" },
-            apiVersion = prefs.getString(KEY_API_VERSION, LibreLinkUpClient.DEFAULT_VERSION)
-                .orEmpty().ifBlank { LibreLinkUpClient.DEFAULT_VERSION },
+            email = firstAcc?.email ?: legacyEmail,
+            password = firstAcc?.password ?: legacyPassword,
+            region = firstAcc?.region ?: legacyRegion,
+            topLevelDomain = firstAcc?.topLevelDomain ?: legacyTld,
+            apiVersion = firstAcc?.apiVersion ?: legacyApiVer,
+            accounts = loadedAccounts,
             patientId = prefs.getString(KEY_PATIENT_ID, "").orEmpty(),
             patientName = prefs.getString(KEY_PATIENT_NAME, "").orEmpty(),
             unit = unit,
             pollIntervalMinutes = prefs.getInt(KEY_POLL_MIN, 1).coerceIn(1, 15),
             serviceEnabled = prefs.getBoolean(KEY_SERVICE_ENABLED, false),
-            autoAcceptTou = prefs.getBoolean(KEY_AUTO_TOU, true),
+            autoAcceptTou = firstAcc?.autoAcceptTou ?: legacyAutoTou,
             demoMode = prefs.getBoolean(KEY_DEMO_MODE, false),
             alarms = AlarmThresholds(
                 enabled = prefs.getBoolean(KEY_ALARM_ENABLED, true),
+                lowAlarmEnabled = prefs.getBoolean(KEY_ALARM_LOW_ENABLED, true),
+                highAlarmEnabled = prefs.getBoolean(KEY_ALARM_HIGH_ENABLED, true),
                 veryLowMgDl = prefs.getInt(KEY_ALARM_VERY_LOW, 55),
                 lowMgDl = prefs.getInt(KEY_ALARM_LOW, 70),
                 highMgDl = prefs.getInt(KEY_ALARM_HIGH, 180),
@@ -291,6 +681,7 @@ class GlucoseStore(context: Context) {
                 repeatMinutes = prefs.getInt(KEY_ALARM_REPEAT_MIN, 15),
                 watchForwardingEnabled = prefs.getBoolean(KEY_WATCH_FORWARD, true),
                 periodicWatchPushMinutes = prefs.getInt(KEY_WATCH_PERIODIC_MIN, 0),
+                monitorAllPatients = prefs.getBoolean(KEY_MONITOR_ALL_PATIENTS, true),
                 watchDisplayStyle = WatchDisplayStyle.entries.firstOrNull {
                     it.name == prefs.getString(KEY_WATCH_STYLE, WatchDisplayStyle.EMOJI_TILES.name)
                 } ?: WatchDisplayStyle.EMOJI_TILES,
@@ -316,6 +707,39 @@ class GlucoseStore(context: Context) {
         } else null
 
         val history = decodeHistory(prefs.getString(KEY_HISTORY_CSV, "").orEmpty())
+        val savedPatients = decodePatients(prefs.getString(KEY_PATIENTS_META, "").orEmpty())
+            .ifEmpty {
+                if (config.patientId.isNotBlank()) {
+                    listOf(PatientInfo(config.patientId, config.patientName.ifBlank { config.patientId.take(8) }))
+                } else emptyList()
+            }
+        val snapshots = LinkedHashMap<String, PatientSnapshot>()
+        for (p in savedPatients) {
+            val prefix = patientKeyPrefix(p.id)
+            val pMgDl = prefs.getInt("${prefix}mgdl", -1)
+            val pTs = prefs.getLong("${prefix}ts", 0L)
+            val pReading = if (pMgDl > 0 && pTs > 0L) {
+                GlucoseReading(
+                    mgDl = pMgDl,
+                    timestampMs = pTs,
+                    trend = TrendArrow.fromCode(prefs.getInt("${prefix}trend", 0)),
+                    deltaMgDl = if (prefs.contains("${prefix}delta")) prefs.getInt("${prefix}delta", 0) else null,
+                    sensorSerial = prefs.getString("${prefix}serial", "").orEmpty(),
+                    sensorStartEpochSec = prefs.getLong("${prefix}start", 0L)
+                )
+            } else if (p.id == config.patientId) {
+                reading
+            } else null
+            val pHist = decodeHistory(prefs.getString("${prefix}hist", "").orEmpty())
+                .ifEmpty { if (p.id == config.patientId) history else emptyList() }
+            snapshots[p.id] = PatientSnapshot(
+                patient = p,
+                latestReading = pReading,
+                history = pHist,
+                lastSyncMs = prefs.getLong("${prefix}sync", prefs.getLong(KEY_LAST_SYNC, 0L))
+            )
+        }
+
         val connState = when {
             config.demoMode && reading != null -> ConnectionState.DEMO
             reading != null && config.serviceEnabled -> ConnectionState.CONNECTED
@@ -331,11 +755,68 @@ class GlucoseStore(context: Context) {
             config = config,
             latestReading = reading,
             history = history,
+            patients = savedPatients,
+            patientSnapshots = snapshots,
             connectionState = connState,
             statusMessage = msg,
             snoozeUntilMs = prefs.getLong(KEY_SNOOZE_UNTIL, 0L),
             lastSyncMs = prefs.getLong(KEY_LAST_SYNC, 0L)
         )
+    }
+
+    private fun loadSavedAccounts(): List<LibreAccount> {
+        val rawIds = prefs.getString(KEY_ACCOUNT_IDS, "").orEmpty()
+        if (rawIds.isBlank()) return emptyList()
+        return rawIds.split("\n").mapNotNull { rawId ->
+            val id = rawId.trim()
+            if (id.isEmpty()) return@mapNotNull null
+            val p = accountKeyPrefix(id)
+            val email = prefs.getString("${p}email", "").orEmpty()
+            val password = SecureCrypto.decrypt(prefs.getString("${p}pw_enc", "").orEmpty())
+            if (email.isBlank()) return@mapNotNull null
+            LibreAccount(
+                id = id,
+                label = prefs.getString("${p}label", "").orEmpty(),
+                email = email,
+                password = password,
+                region = prefs.getString("${p}region", "").orEmpty(),
+                topLevelDomain = prefs.getString("${p}tld", "io").orEmpty().ifBlank { "io" },
+                apiVersion = prefs.getString("${p}ver", LibreLinkUpClient.DEFAULT_VERSION)
+                    .orEmpty().ifBlank { LibreLinkUpClient.DEFAULT_VERSION },
+                autoAcceptTou = prefs.getBoolean("${p}tou", true)
+            )
+        }
+    }
+
+    private fun accountKeyPrefix(accountId: String): String {
+        val safe = accountId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        return "acc_${safe}_"
+    }
+
+    private fun patientKeyPrefix(patientId: String): String {
+        val safe = patientId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        return "pat_${safe}_"
+    }
+
+    private fun encodePatients(patients: List<PatientInfo>): String {
+        return patients.joinToString("\n") { p ->
+            val id = p.id.replace("\t", " ").replace("\n", " ")
+            val name = p.displayName.replace("\t", " ").replace("\n", " ")
+            val accId = p.accountId.replace("\t", " ").replace("\n", " ")
+            "$id\t$name\t$accId"
+        }
+    }
+
+    private fun decodePatients(raw: String): List<PatientInfo> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split("\n").mapNotNull { line ->
+            val parts = line.split("\t")
+            if (parts.size < 2) return@mapNotNull null
+            val id = parts[0].trim()
+            val name = parts[1].trim()
+            val accId = if (parts.size >= 3) parts[2].trim() else ""
+            if (id.isEmpty()) null else PatientInfo(id, name.ifEmpty { id.take(8) }, accId)
+        }
     }
 
     private fun encodeHistory(points: List<GlucosePoint>): String {
@@ -355,7 +836,7 @@ class GlucoseStore(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "libreglance_prefs_v1"
-        private const val HISTORY_RETENTION_MS = 6L * 60L * 60L * 1000L
+        private const val HISTORY_RETENTION_MS = 24L * 60L * 60L * 1000L
 
         private const val KEY_EMAIL = "llu_email"
         private const val KEY_PASSWORD = "llu_password_enc"
@@ -374,6 +855,8 @@ class GlucoseStore(context: Context) {
         private const val KEY_DEMO_MODE = "demo_mode"
 
         private const val KEY_ALARM_ENABLED = "alarm_enabled"
+        private const val KEY_ALARM_LOW_ENABLED = "alarm_low_enabled"
+        private const val KEY_ALARM_HIGH_ENABLED = "alarm_high_enabled"
         private const val KEY_ALARM_VERY_LOW = "alarm_very_low"
         private const val KEY_ALARM_LOW = "alarm_low"
         private const val KEY_ALARM_HIGH = "alarm_high"
@@ -383,6 +866,7 @@ class GlucoseStore(context: Context) {
         private const val KEY_ALARM_REPEAT_MIN = "alarm_repeat_min"
         private const val KEY_WATCH_FORWARD = "watch_forward"
         private const val KEY_WATCH_PERIODIC_MIN = "watch_periodic_min"
+        private const val KEY_MONITOR_ALL_PATIENTS = "monitor_all_patients"
         private const val KEY_WATCH_STYLE = "watch_display_style"
         private const val KEY_LOW_VIB_SEC = "alarm_low_vib_sec"
         private const val KEY_LOW_SND_SEC = "alarm_low_snd_sec"
@@ -402,5 +886,9 @@ class GlucoseStore(context: Context) {
         private const val KEY_LAST_ALARM_TYPE = "last_alarm_type"
         private const val KEY_LAST_ALARM_TIME = "last_alarm_time"
         private const val KEY_LAST_WATCH_PUSH = "last_watch_push"
+        private const val KEY_PATIENTS_META = "patients_meta_v1"
+        private const val KEY_ACCOUNT_IDS = "llu_account_ids_v1"
+        private const val KEY_WIDGET_PATIENT_PREFIX = "widget_patient_"
+        private const val KEY_PENDING_PIN_PATIENT = "pending_pin_patient"
     }
 }

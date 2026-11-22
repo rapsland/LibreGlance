@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
             if (!granted) {
                 Toast.makeText(
                     this,
-                    "Ohne Benachrichtigungsrecht sind Statusleiste & Redmi Watch 5 Alarme nicht sichtbar.",
+                    "Ohne Benachrichtigungsrecht sind Statusleiste & Smartwatch-Alarme nicht sichtbar.",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
+        handleWidgetPatientIntent(intent)
 
         val store = LibreGlanceApp.instance.store
         if (store.currentState().config.serviceEnabled) {
@@ -87,6 +88,20 @@ class MainActivity : ComponentActivity() {
             LibreGlanceTheme {
                 LibreGlanceMainContent()
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWidgetPatientIntent(intent)
+    }
+
+    private fun handleWidgetPatientIntent(intent: Intent?) {
+        val patId = intent?.getStringExtra(EXTRA_PATIENT_ID)?.trim().orEmpty()
+        if (patId.isNotEmpty()) {
+            LibreGlanceApp.instance.store.selectActivePatient(patId)
+            NotificationHelper.updateLiveNotification(this, LibreGlanceApp.instance.store.currentState())
         }
     }
 
@@ -174,16 +189,30 @@ class MainActivity : ComponentActivity() {
                         },
                         onPushToWatch = {
                             requestNotificationPermissionIfNeeded()
-                            NotificationHelper.postWatchValueSnapshot(this@MainActivity, store.currentState())
+                            val curState = store.currentState()
+                            val nameForWatch = if (curState.patients.size > 1) {
+                                curState.config.patientName.ifBlank { null }
+                            } else null
+                            NotificationHelper.postWatchValueSnapshot(
+                                context = this@MainActivity,
+                                state = curState,
+                                personKey = curState.config.patientId.ifBlank { "default" },
+                                personName = nameForWatch
+                            )
                             Toast.makeText(
                                 this@MainActivity,
-                                "Wert-Benachrichtigung an Redmi Watch 5 gesendet",
+                                "Wert-Benachrichtigung an Smartwatch gesendet",
                                 Toast.LENGTH_SHORT
                             ).show()
                         },
-                        onPinCompactWidget = { requestPinWidget(CompactGlucoseWidget::class.java) },
-                        onPinGraphWidget = { requestPinWidget(GraphGlucoseWidget::class.java) },
-                        onPinSeniorWidget = { requestPinWidget(LargeSeniorWidget::class.java) },
+                        onSelectPatient = { patId ->
+                            store.selectActivePatient(patId)
+                            NotificationHelper.updateLiveNotification(this@MainActivity, store.currentState())
+                            WidgetUpdater.updateAllWidgets(this@MainActivity)
+                        },
+                        onPinCompactWidget = { patId -> requestPinWidget(CompactGlucoseWidget::class.java, patId) },
+                        onPinGraphWidget = { patId -> requestPinWidget(GraphGlucoseWidget::class.java, patId) },
+                        onPinSeniorWidget = { patId -> requestPinWidget(LargeSeniorWidget::class.java, patId) },
                         onStartDemo = {
                             requestNotificationPermissionIfNeeded()
                             store.loadDemoData(114)
@@ -251,10 +280,19 @@ class MainActivity : ComponentActivity() {
                         },
                         onPushCurrentToWatch = {
                             requestNotificationPermissionIfNeeded()
-                            NotificationHelper.postWatchValueSnapshot(this@MainActivity, store.currentState())
-                            Toast.makeText(this@MainActivity, "Aktueller Wert an Uhr gesendet", Toast.LENGTH_SHORT).show()
+                            val curState = store.currentState()
+                            val nameForWatch = if (curState.patients.size > 1) {
+                                curState.config.patientName.ifBlank { null }
+                            } else null
+                            NotificationHelper.postWatchValueSnapshot(
+                                context = this@MainActivity,
+                                state = curState,
+                                personKey = curState.config.patientId.ifBlank { "default" },
+                                personName = nameForWatch
+                            )
+                            Toast.makeText(this@MainActivity, "Aktueller Wert an Smartwatch gesendet", Toast.LENGTH_SHORT).show()
                         },
-                        onOpenMiFitness = { openMiFitnessApp() },
+                        onOpenWatchApp = { openSmartwatchApp() },
                         onOpenNotificationSettings = { openAppNotificationSettings() },
                             onRequestBatteryOptimization = { requestIgnoreBatteryOptimizations() },
                             onRequestExactAlarmPermission = { requestExactAlarmPermission() }
@@ -263,30 +301,37 @@ class MainActivity : ComponentActivity() {
 
                     2 -> SetupScreen(
                         state = state,
-                        onSaveAndConnect = { email, password, region, tld, autoTou ->
+                        onSaveAccount = { account ->
                             requestNotificationPermissionIfNeeded()
-                            store.updateConfig {
-                                it.copy(
-                                    email = email.trim(),
-                                    password = password,
-                                    region = region.trim(),
-                                    topLevelDomain = tld.trim().ifEmpty { "io" },
-                                    autoAcceptTou = autoTou,
-                                    demoMode = false,
-                                    serviceEnabled = true
-                                )
-                            }
+                            store.upsertAccount(account)
                             GlucoseSyncService.triggerSyncNow(this@MainActivity)
-                            selectedTab = 0
-                            Toast.makeText(this@MainActivity, "Verbinde mit LibreLinkUp…", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Konto gespeichert – verbinde mit LibreLinkUp…",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onRemoveAccount = { accountId ->
+                            store.removeAccount(accountId)
+                            WidgetUpdater.updateAllWidgets(this@MainActivity)
+                            NotificationHelper.updateLiveNotification(this@MainActivity, store.currentState())
+                            Toast.makeText(this@MainActivity, "Konto entfernt", Toast.LENGTH_SHORT).show()
                         },
                         onUpdateConfig = { transform ->
                             store.updateConfig(transform)
                             WidgetUpdater.updateAllWidgets(this@MainActivity)
                             NotificationHelper.updateLiveNotification(this@MainActivity, store.currentState())
                         },
-                        onResetSession = {
-                            store.clearSession()
+                        onSelectPatient = { patId ->
+                            store.selectActivePatient(patId)
+                            WidgetUpdater.updateAllWidgets(this@MainActivity)
+                            NotificationHelper.updateLiveNotification(this@MainActivity, store.currentState())
+                            if (!store.currentState().config.demoMode && store.currentState().config.serviceEnabled) {
+                                GlucoseSyncService.triggerSyncNow(this@MainActivity)
+                            }
+                        },
+                        onResetSession = { accountId ->
+                            store.clearSession(accountId)
                             Toast.makeText(this@MainActivity, "Sitzung zurückgesetzt", Toast.LENGTH_SHORT).show()
                         }
                     )
@@ -307,10 +352,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestPinWidget(widgetClass: Class<*>) {
+    private fun requestPinWidget(widgetClass: Class<*>, patientId: String? = null) {
         val manager = AppWidgetManager.getInstance(this)
         val provider = ComponentName(this, widgetClass)
         if (manager.isRequestPinAppWidgetSupported) {
+            LibreGlanceApp.instance.store.setPendingPinPatientId(patientId)
             manager.requestPinAppWidget(provider, null, null)
         } else {
             Toast.makeText(
@@ -321,8 +367,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openMiFitnessApp() {
-        val packages = listOf("com.mi.health", "com.xiaomi.wearable")
+    private fun openSmartwatchApp() {
+        val packages = listOf(
+            "com.mi.health",
+            "com.xiaomi.wearable",
+            "com.samsung.android.app.watchmanager",
+            "com.huami.watch.hmwatchmanager",
+            "com.garmin.android.apps.connectmobile",
+            "com.huawei.health",
+            "com.google.android.wearable.app",
+            "com.fitbit.FitbitMobile"
+        )
         for (pkg in packages) {
             val intent = packageManager.getLaunchIntentForPackage(pkg)
             if (intent != null) {
@@ -332,7 +387,7 @@ class MainActivity : ComponentActivity() {
         }
         Toast.makeText(
             this,
-            "Mi Fitness nicht gefunden – öffne App-Benachrichtigungen.",
+            "Keine Smartwatch-App gefunden – öffne App-Benachrichtigungen.",
             Toast.LENGTH_SHORT
         ).show()
         openAppNotificationSettings()
@@ -385,5 +440,9 @@ class MainActivity : ComponentActivity() {
                 ).show()
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_PATIENT_ID = "extra_patient_id"
     }
 }

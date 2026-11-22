@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
 import android.widget.RemoteViews
 import com.libreglance.app.LibreGlanceApp
 import com.libreglance.app.R
@@ -14,8 +15,8 @@ import com.libreglance.app.alarm.AlarmActionReceiver
 import com.libreglance.app.ui.MainActivity
 
 /**
- * Senior-friendly giant-font Home Screen widget: displays ONLY the pure glucose value
- * (no unit, no delta clutter) scaled edge-to-edge to fill the entire widget area.
+ * Senior-friendly giant-font Home Screen widget: displays the person's name in a small
+ * top header plus the pure glucose value scaled edge-to-edge to fill the widget area.
  */
 class LargeSeniorWidget : AppWidgetProvider() {
 
@@ -26,6 +27,13 @@ class LargeSeniorWidget : AppWidgetProvider() {
     ) {
         for (widgetId in appWidgetIds) {
             updateWidget(context, appWidgetManager, widgetId)
+        }
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        val store = LibreGlanceApp.instance.store
+        for (widgetId in appWidgetIds) {
+            store.clearWidgetConfig(widgetId)
         }
     }
 
@@ -40,16 +48,27 @@ class LargeSeniorWidget : AppWidgetProvider() {
 
     companion object {
         fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
-            val state = LibreGlanceApp.instance.store.currentState()
+            val store = LibreGlanceApp.instance.store
+            val state = store.currentState()
+            val boundPatientId = WidgetUpdater.resolveBoundPatientId(store, widgetId)
+            val snapshot = state.snapshotForPatient(boundPatientId)
             val views = RemoteViews(context.packageName, R.layout.widget_senior)
-            val reading = state.latestReading
+            val reading = snapshot?.latestReading
+            val personName = snapshot?.patient?.displayName.orEmpty().trim()
             val unit = state.config.unit
-            val color = state.classifyColorArgb()
+            val color = snapshot?.classifyColorArgb(state.config.alarms) ?: 0xFF94A3B8.toInt()
+
+            if (personName.isNotEmpty()) {
+                views.setTextViewText(R.id.widget_person, personName)
+                views.setViewVisibility(R.id.widget_person, View.VISIBLE)
+            } else {
+                views.setViewVisibility(R.id.widget_person, View.INVISIBLE)
+            }
 
             val options = manager.getAppWidgetOptions(widgetId)
             val density = context.resources.displayMetrics.density
             val minWdp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 220).coerceAtLeast(120)
-            val minHdp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110).coerceAtLeast(70)
+            val minHdp = (options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110) - 22).coerceAtLeast(52)
             val widthPx = (minWdp * density).toInt()
             val heightPx = (minHdp * density).toInt()
 
@@ -69,6 +88,9 @@ class LargeSeniorWidget : AppWidgetProvider() {
                 500 + widgetId,
                 Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    if (boundPatientId.isNotBlank()) {
+                        putExtra(MainActivity.EXTRA_PATIENT_ID, boundPatientId)
+                    }
                 },
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )

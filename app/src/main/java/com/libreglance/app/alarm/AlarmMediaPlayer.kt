@@ -15,7 +15,7 @@ import com.libreglance.app.model.AlarmType
 
 /**
  * Coordinates Watch vibration pulse repeats (re-posting fresh BLE notifications every 2.5s
- * so Redmi Watch 5 vibrates for ~10s instead of a single 1s buzz) and optional phone sound/vibration.
+ * so a Smartwatch vibrates for ~10s instead of a single 1s buzz) and optional phone sound/vibration.
  */
 object AlarmMediaPlayer {
     const val WATCH_PULSE_INTERVAL_MS = 2500L
@@ -40,7 +40,7 @@ object AlarmMediaPlayer {
     }
 
     /**
-     * Calculates how many total notification pulses to send to Redmi Watch 5
+     * Calculates how many total notification pulses to send to a Smartwatch
      * (1 pulse every 2.5s) to sustain vibration for approximately `vibrateSeconds`.
      */
     fun watchPulseCountFor(vibrateSeconds: Int): Int {
