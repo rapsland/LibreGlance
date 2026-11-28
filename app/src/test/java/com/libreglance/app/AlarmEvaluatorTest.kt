@@ -2,16 +2,22 @@ package com.libreglance.app
 
 import com.libreglance.app.alarm.AlarmEvaluator
 import com.libreglance.app.alarm.AlarmMediaPlayer
+import com.libreglance.app.data.GlucoseLogAnalytics
+import com.libreglance.app.data.GlucoseLogEntry
 import com.libreglance.app.model.AlarmThresholds
 import com.libreglance.app.model.AlarmType
 import com.libreglance.app.model.AppConfig
 import com.libreglance.app.model.AppState
+import com.libreglance.app.model.CareEvent
+import com.libreglance.app.model.CareEventTemplate
 import com.libreglance.app.model.ChartTimeScale
 import com.libreglance.app.model.GlucoseReading
 import com.libreglance.app.model.GlucoseUnit
 import com.libreglance.app.model.LibreAccount
 import com.libreglance.app.model.PatientInfo
 import com.libreglance.app.model.PatientSnapshot
+import com.libreglance.app.model.PersonProfile
+import com.libreglance.app.model.ProfilePreset
 import com.libreglance.app.model.TrendArrow
 import com.libreglance.app.model.WatchDisplayStyle
 import com.libreglance.app.model.WatchMessageFormatter
@@ -360,5 +366,138 @@ class AlarmEvaluatorTest {
             labels
         )
         assertTrue(ticks.all { it in startMs..endMs })
+    }
+
+    @Test
+    fun computesTimeTicksFor12h_6h_3hAndDefinesYAxis50To250() {
+        assertEquals(listOf(50, 80, 180, 250), ChartTimeScale.Y_AXIS_TICKS_MG_DL)
+        assertEquals(listOf(50, 100, 150, 200), ChartTimeScale.WIDGET_Y_AXIS_TICKS_MG_DL)
+        assertEquals(50f, ChartTimeScale.WIDGET_Y_AXIS_MIN_MG_DL)
+        assertEquals(200f, ChartTimeScale.WIDGET_Y_AXIS_MAX_MG_DL)
+        assertEquals(100f, ChartTimeScale.WIDGET_REFERENCE_LINE_MG_DL)
+        assertEquals(listOf(24, 12, 6, 3, 1), ChartTimeScale.SUPPORTED_RANGE_HOURS)
+        assertEquals(1, ChartTimeScale.normalizeRangeHours(1))
+
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        val cal = java.util.Calendar.getInstance(utc).apply {
+            set(2026, java.util.Calendar.NOVEMBER, 23, 17, 15, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val endMs = cal.timeInMillis
+
+        val ticks12 = ChartTimeScale.computeTicksForRangeHours(endMs - 12L * 3_600_000L, endMs, 12, utc)
+        assertEquals(
+            listOf("06:00", "08:00", "10:00", "12:00", "14:00", "16:00"),
+            ticks12.map { ChartTimeScale.formatTickHour(it, utc) }
+        )
+
+        val ticks6 = ChartTimeScale.computeTicksForRangeHours(endMs - 6L * 3_600_000L, endMs, 6, utc)
+        assertEquals(
+            listOf("12:00", "13:00", "14:00", "15:00", "16:00", "17:00"),
+            ticks6.map { ChartTimeScale.formatTickHour(it, utc) }
+        )
+
+        val ticks3 = ChartTimeScale.computeTicksForRangeHours(endMs - 3L * 3_600_000L, endMs, 3, utc)
+        assertEquals(
+            listOf("14:30", "15:00", "15:30", "16:00", "16:30", "17:00"),
+            ticks3.map { ChartTimeScale.formatTickHour(it, utc) }
+        )
+
+        assertEquals(listOf(24, 12, 6, 3, 2, 1), ChartTimeScale.WIDGET_RANGE_HOURS)
+
+        val ticks2 = ChartTimeScale.computeTicksForRangeHours(endMs - 2L * 3_600_000L, endMs, 2, utc)
+        assertEquals(
+            listOf("15:30", "16:00", "16:30", "17:00"),
+            ticks2.map { ChartTimeScale.formatTickHour(it, utc) }
+        )
+
+        val ticks1 = ChartTimeScale.computeTicksForRangeHours(endMs - 1L * 3_600_000L, endMs, 1, utc)
+        assertEquals(
+            listOf("16:15", "16:30", "16:45", "17:00", "17:15"),
+            ticks1.map { ChartTimeScale.formatTickHour(it, utc) }
+        )
+    }
+
+    @Test
+    fun computesAnalysisStatsAndCsvRoundTripForLogEntries() {
+        val sampleEntries = listOf(
+            GlucoseLogEntry(now - 120_000L, "p1", "Max, Test", 65, TrendArrow.FALLING.code, -4, "SN1"),
+            GlucoseLogEntry(now - 60_000L, "p1", "Max, Test", 110, TrendArrow.STABLE.code, 2, "SN1"),
+            GlucoseLogEntry(now, "p1", "Max, Test", 185, TrendArrow.RISING.code, 5, "SN1")
+        )
+
+        val stats = GlucoseLogAnalytics.computeStats(sampleEntries, thresholds)!!
+        assertEquals(3, stats.count)
+        assertEquals(65, stats.minMgDl)
+        assertEquals(185, stats.maxMgDl)
+        assertEquals(120.0, stats.averageMgDl, 0.01)
+        assertEquals(33.33, stats.inRangePct, 0.1)
+
+        val csv = GlucoseLogAnalytics.formatCsv(sampleEntries)
+        val parsed = csv.lineSequence().mapNotNull { GlucoseLogAnalytics.parseCsvLine(it) }.toList()
+        assertEquals(3, parsed.size)
+        assertEquals("Max, Test", parsed[0].patientName)
+        assertEquals(65, parsed[0].mgDl)
+        assertEquals(-4, parsed[0].deltaMgDl)
+        assertEquals(185, parsed[2].mgDl)
+        assertEquals(TrendArrow.RISING.code, parsed[2].trendCode)
+    }
+
+    @Test
+    fun perPersonProfilesProduceDistinctAnalysisCriteriaAndEventImpacts() {
+        val entries = listOf(
+            GlucoseLogEntry(now - 3 * 86_400_000L, "p1", "Max", 110, TrendArrow.STABLE.code),
+            GlucoseLogEntry(now - 90 * 60_000L, "p1", "Max", 105, TrendArrow.STABLE.code),
+            GlucoseLogEntry(now - 30 * 60_000L, "p1", "Max", 162, TrendArrow.RISING.code),
+            GlucoseLogEntry(now, "p1", "Max", 190, TrendArrow.STABLE.code)
+        )
+
+        val tightProfile = PersonProfile.fromPreset("p1", "Max", ProfilePreset.TIGHT) // 70..140
+        val seniorProfile = PersonProfile.fromPreset("p2", "Oma", ProfilePreset.SENIOR) // 80..200
+
+        val tightStats = GlucoseLogAnalytics.computeStats(entries, tightProfile.toAnalysisThresholds())!!
+        val seniorStats = GlucoseLogAnalytics.computeStats(entries, seniorProfile.toAnalysisThresholds())!!
+
+        // 162 & 190 are out of range for TIGHT (50% TIR), but ALL 4 values (110, 105, 162, 190) are inside SENIOR 80..200 (100% TIR)
+        assertEquals(50.0, tightStats.inRangePct, 0.1)
+        assertEquals(100.0, seniorStats.inRangePct, 0.1)
+
+        // CareEvent CSV roundtrip + 2h post-meal impact
+        val breakfast = CareEvent(
+            id = "ev-1",
+            timestampMs = now - 90 * 60_000L,
+            endTimestampMs = now - 90 * 60_000L,
+            patientId = "p1",
+            patientName = "Max",
+            template = CareEventTemplate.BREAKFAST,
+            amountValue = 45,
+            note = "Haferflocken, Apfel",
+            source = "Manuell"
+        )
+        val sleep = CareEvent(
+            id = "ev-2",
+            timestampMs = now - 8 * 3_600_000L,
+            endTimestampMs = now - 1 * 3_600_000L,
+            patientId = "p1",
+            patientName = "Max",
+            template = CareEventTemplate.SLEEP,
+            amountValue = 420,
+            note = "Tief 1h 45m · REM 1h 15m",
+            source = "Huawei Health"
+        )
+        val evCsv = GlucoseLogAnalytics.formatEventsCsv(listOf(breakfast, sleep))
+        val parsedEvents = evCsv.lineSequence().mapNotNull { GlucoseLogAnalytics.parseEventCsvLine(it) }.toList()
+        assertEquals(2, parsedEvents.size)
+        assertEquals(CareEventTemplate.SLEEP, parsedEvents[0].template)
+        assertEquals("Huawei Health", parsedEvents[0].source)
+        assertEquals(CareEventTemplate.BREAKFAST, parsedEvents[1].template)
+
+        val impact = GlucoseLogAnalytics.computeEventGlucoseImpact(breakfast, entries)!!
+        assertEquals(105, impact.startMgDl)
+        assertEquals(190, impact.peakOrEndMgDl)
+        assertEquals(85, impact.deltaMgDl)
+
+        val days = GlucoseLogAnalytics.computeAvailableDayStartsMs(entries, listOf(breakfast), now)
+        assertTrue(days.size >= 2)
     }
 }

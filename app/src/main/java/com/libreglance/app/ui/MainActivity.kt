@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
@@ -35,21 +36,36 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
 import com.libreglance.app.LibreGlanceApp
 import com.libreglance.app.alarm.NotificationHelper
+import com.libreglance.app.data.GlucoseLogEntry
+import com.libreglance.app.data.HealthConnectSync
 import com.libreglance.app.model.AlarmType
+import com.libreglance.app.model.CareEvent
 import com.libreglance.app.model.GlucoseReading
+import com.libreglance.app.model.PatientInfo
+import com.libreglance.app.model.PersonProfile
 import com.libreglance.app.model.TrendArrow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.libreglance.app.service.GlucoseSyncService
 import com.libreglance.app.service.SyncAlarmScheduler
+import com.libreglance.app.ui.screens.AnalyzeScreen
 import com.libreglance.app.ui.screens.DashboardScreen
 import com.libreglance.app.ui.screens.SetupScreen
 import com.libreglance.app.ui.screens.WatchAlarmScreen
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.libreglance.app.ui.theme.BgDark
 import com.libreglance.app.ui.theme.LibreGlanceTheme
 import com.libreglance.app.ui.theme.SurfaceCard
@@ -61,6 +77,73 @@ import com.libreglance.app.widget.WidgetUpdater
 class MainActivity : ComponentActivity() {
 
     private val resumeTick = mutableIntStateOf(0)
+    private var pendingCsvExportEntries: List<GlucoseLogEntry> = emptyList()
+    private var pendingCsvExportEvents: List<CareEvent> = emptyList()
+    private var pendingPdfExportEntries: List<GlucoseLogEntry> = emptyList()
+    private var pendingPdfExportEvents: List<CareEvent> = emptyList()
+    private var pendingPdfProfile: PersonProfile? = null
+    private var pendingPdfPersonLabel: String = ""
+    private var pendingPdfRangeLabel: String = ""
+    private var pendingWearablePatient: PatientInfo? = null
+
+    private val healthPermissionsLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            val target = pendingWearablePatient
+            if (result.values.any { it } && target != null) {
+                runWearableSync(target)
+            } else {
+                Toast.makeText(
+                    this,
+                    "Bitte in Health Connect Schritte, Training & Schlaf für LibreGlance freigeben.",
+                    Toast.LENGTH_LONG
+                ).show()
+                HealthConnectSync.openHealthConnectSettings(this)
+            }
+        }
+
+    private val createCsvLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val entries = pendingCsvExportEntries
+            val events = pendingCsvExportEvents
+            val store = LibreGlanceApp.instance.store
+            try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    store.logManager.writeCsvToStream(entries, store.currentState().config.unit, out, events)
+                }
+                Toast.makeText(this, "CSV-Datei erfolgreich gespeichert ✓", Toast.LENGTH_SHORT).show()
+            } catch (ex: Exception) {
+                Toast.makeText(this, "CSV-Export fehlgeschlagen: ${ex.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+
+    private val createPdfLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val entries = pendingPdfExportEntries
+            val events = pendingPdfExportEvents
+            val prof = pendingPdfProfile
+            val store = LibreGlanceApp.instance.store
+            val state = store.currentState()
+            val thresholds = prof?.toAnalysisThresholds(state.config.alarms) ?: state.config.alarms
+            try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    store.logManager.writePdfToStream(
+                        entries = entries,
+                        unit = state.config.unit,
+                        thresholds = thresholds,
+                        personLabel = pendingPdfPersonLabel,
+                        rangeLabel = pendingPdfRangeLabel,
+                        outputStream = out,
+                        profile = prof,
+                        events = events
+                    )
+                }
+                Toast.makeText(this, "PDF-Bericht erfolgreich gespeichert ✓", Toast.LENGTH_SHORT).show()
+            } catch (ex: Exception) {
+                Toast.makeText(this, "PDF-Export fehlgeschlagen: ${ex.message}", Toast.LENGTH_LONG).show()
+            }
+        }
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -138,12 +221,18 @@ class MainActivity : ComponentActivity() {
                     NavigationBarItem(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        icon = { Icon(Icons.Default.Notifications, contentDescription = "Alarme & Uhr") },
-                        label = { Text("Alarme & Uhr") }
+                        icon = { Icon(Icons.Default.DateRange, contentDescription = "Analyse") },
+                        label = { Text("Analyse") }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
+                        icon = { Icon(Icons.Default.Notifications, contentDescription = "Alarme & Uhr") },
+                        label = { Text("Alarme & Uhr") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
                         icon = { Icon(Icons.Default.Settings, contentDescription = "Libre 3") },
                         label = { Text("Libre 3") }
                     )
@@ -156,9 +245,25 @@ class MainActivity : ComponentActivity() {
                     .padding(innerPadding)
             ) {
                 when (selectedTab) {
-                    0 -> DashboardScreen(
-                        state = state,
-                        onRefreshNow = {
+                    0 -> {
+                        val recentDashboardEvents = remember(
+                            state.lastSyncMs,
+                            state.eventRevision,
+                            state.config.patientId
+                        ) {
+                            store.logManager.getCareEvents(
+                                patientId = state.config.patientId.ifBlank { null },
+                                sinceMs = System.currentTimeMillis() - 36L * 3_600_000L
+                            )
+                        }
+                        DashboardScreen(
+                            state = state,
+                            recentEvents = recentDashboardEvents,
+                            onAddCareEvent = { ev ->
+                                store.upsertCareEvent(ev)
+                                Toast.makeText(this@MainActivity, "${ev.template.emoji} ${ev.template.labelDe} gespeichert", Toast.LENGTH_SHORT).show()
+                            },
+                            onRefreshNow = {
                             if (state.config.demoMode) {
                                 val nextVal = (state.latestReading?.mgDl ?: 116) + listOf(-4, -2, 0, 2, 5).random()
                                 store.loadDemoData(nextVal.coerceIn(58, 220))
@@ -210,8 +315,21 @@ class MainActivity : ComponentActivity() {
                             NotificationHelper.updateLiveNotification(this@MainActivity, store.currentState())
                             WidgetUpdater.updateAllWidgets(this@MainActivity)
                         },
+                        onSelectChartRangeHours = { hours ->
+                            store.updateConfig { it.copy(chartRangeHours = hours) }
+                        },
+                        onSelectWidgetChartRangeHours = { hours ->
+                            store.updateConfig { it.copy(widgetChartRangeHours = hours) }
+                            WidgetUpdater.updateAllWidgets(this@MainActivity)
+                        },
                         onPinCompactWidget = { patId -> requestPinWidget(CompactGlucoseWidget::class.java, patId) },
-                        onPinGraphWidget = { patId -> requestPinWidget(GraphGlucoseWidget::class.java, patId) },
+                        onPinGraphWidget = { patId ->
+                            requestPinWidget(
+                                GraphGlucoseWidget::class.java,
+                                patId,
+                                store.currentState().config.widgetChartRangeHours
+                            )
+                        },
                         onPinSeniorWidget = { patId -> requestPinWidget(LargeSeniorWidget::class.java, patId) },
                         onStartDemo = {
                             requestNotificationPermissionIfNeeded()
@@ -221,10 +339,86 @@ class MainActivity : ComponentActivity() {
                             WidgetUpdater.updateAllWidgets(this@MainActivity)
                             Toast.makeText(this@MainActivity, "Demo-Daten geladen & Widgets aktualisiert", Toast.LENGTH_SHORT).show()
                         },
-                        onOpenSetup = { selectedTab = 2 }
+                        onOpenSetup = { selectedTab = 3 }
+                    )
+                    }
+
+                    1 -> AnalyzeScreen(
+                        state = state,
+                        logManager = store.logManager,
+                        onSaveProfile = { prof ->
+                            store.upsertProfile(prof)
+                            Toast.makeText(this@MainActivity, "Profil '${prof.displayName}' gespeichert ✓", Toast.LENGTH_SHORT).show()
+                        },
+                        onDeleteCustomProfile = { profId ->
+                            store.deleteCustomProfile(profId)
+                            Toast.makeText(this@MainActivity, "Profil gelöscht", Toast.LENGTH_SHORT).show()
+                        },
+                        onAddCareEvent = { ev ->
+                            store.upsertCareEvent(ev)
+                            Toast.makeText(this@MainActivity, "${ev.template.emoji} ${ev.template.labelDe} gespeichert", Toast.LENGTH_SHORT).show()
+                        },
+                        onDeleteCareEvent = { evId ->
+                            store.deleteCareEvent(evId)
+                        },
+                        onSyncWearableData = { patId, patName ->
+                            val target = PatientInfo(patId.ifBlank { "default" }, patName.ifBlank { "Sensor" })
+                            if (!HealthConnectSync.isSupported()) {
+                                Toast.makeText(this@MainActivity, "Health Connect Direkt-Import benötigt Android 14+.", Toast.LENGTH_LONG).show()
+                            } else if (HealthConnectSync.hasPermissions(this@MainActivity)) {
+                                runWearableSync(target)
+                            } else {
+                                pendingWearablePatient = target
+                                healthPermissionsLauncher.launch(HealthConnectSync.REQUIRED_PERMISSIONS)
+                            }
+                        },
+                        onOpenHuaweiHealth = {
+                            if (!HealthConnectSync.openHuaweiHealthApp(this@MainActivity)) {
+                                HealthConnectSync.openHealthConnectSettings(this@MainActivity)
+                            }
+                        },
+                        onExportCsvSave = { entries, events, personLabel ->
+                            pendingCsvExportEntries = entries
+                            pendingCsvExportEvents = events
+                            val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.GERMANY).format(Date())
+                            val safeName = personLabel.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "LibreGlance" }
+                            createCsvLauncher.launch("LibreGlance_${safeName}_$stamp.csv")
+                        },
+                        onExportPdfSave = { entries, events, prof, personLabel, rangeLabel ->
+                            pendingPdfExportEntries = entries
+                            pendingPdfExportEvents = events
+                            pendingPdfProfile = prof
+                            pendingPdfPersonLabel = personLabel
+                            pendingPdfRangeLabel = rangeLabel
+                            val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.GERMANY).format(Date())
+                            val safeName = personLabel.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "LibreGlance" }
+                            createPdfLauncher.launch("LibreGlance_${safeName}_$stamp.pdf")
+                        },
+                        onShareCsv = { entries, events, personLabel ->
+                            shareExportedFile(
+                                mimeType = "text/csv",
+                                fileName = "LibreGlance_${personLabel.replace(Regex("[^A-Za-z0-9_-]"), "_")}.csv",
+                                entries = entries,
+                                events = events,
+                                profile = null,
+                                personLabel = personLabel,
+                                rangeLabel = ""
+                            )
+                        },
+                        onSharePdf = { entries, events, prof, personLabel, rangeLabel ->
+                            shareExportedFile(
+                                mimeType = "application/pdf",
+                                fileName = "LibreGlance_${personLabel.replace(Regex("[^A-Za-z0-9_-]"), "_")}.pdf",
+                                entries = entries,
+                                events = events,
+                                profile = prof,
+                                personLabel = personLabel,
+                                rangeLabel = rangeLabel
+                            )
+                        }
                     )
 
-                    1 -> {
+                    2 -> {
                         val refreshKey = resumeTick.intValue // re-evaluate permission badges on resume
                         val batteryOk = refreshKey >= 0 && isBatteryOptimizationIgnored()
                         val exactOk = refreshKey >= 0 && SyncAlarmScheduler.canUseExactAlarms(this@MainActivity)
@@ -299,7 +493,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    2 -> SetupScreen(
+                    3 -> SetupScreen(
                         state = state,
                         onSaveAccount = { account ->
                             requestNotificationPermissionIfNeeded()
@@ -340,6 +534,60 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun runWearableSync(target: PatientInfo) {
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                HealthConnectSync.syncRecentWearableData(this@MainActivity, target, daysBack = 14)
+            }
+            Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun shareExportedFile(
+        mimeType: String,
+        fileName: String,
+        entries: List<GlucoseLogEntry>,
+        events: List<CareEvent>,
+        profile: PersonProfile?,
+        personLabel: String,
+        rangeLabel: String
+    ) {
+        val store = LibreGlanceApp.instance.store
+        val cur = store.currentState()
+        val thresholds = profile?.toAnalysisThresholds(cur.config.alarms) ?: cur.config.alarms
+        try {
+            val file = if (mimeType == "application/pdf") {
+                store.logManager.createExportPdfFile(
+                    entries = entries,
+                    unit = cur.config.unit,
+                    thresholds = thresholds,
+                    personLabel = personLabel,
+                    rangeLabel = rangeLabel,
+                    fileName = fileName,
+                    profile = profile,
+                    events = events
+                )
+            } else {
+                store.logManager.createExportCsvFile(
+                    entries = entries,
+                    unit = cur.config.unit,
+                    fileName = fileName,
+                    events = events
+                )
+            }
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "LibreGlance Glukose-Export ($personLabel)")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "LibreGlance Bericht teilen"))
+        } catch (ex: Exception) {
+            Toast.makeText(this, "Teilen fehlgeschlagen: ${ex.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -352,11 +600,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestPinWidget(widgetClass: Class<*>, patientId: String? = null) {
+    private fun requestPinWidget(widgetClass: Class<*>, patientId: String? = null, rangeHours: Int? = null) {
         val manager = AppWidgetManager.getInstance(this)
         val provider = ComponentName(this, widgetClass)
         if (manager.isRequestPinAppWidgetSupported) {
-            LibreGlanceApp.instance.store.setPendingPinPatientId(patientId)
+            val store = LibreGlanceApp.instance.store
+            store.setPendingPinPatientId(patientId)
+            store.setPendingPinChartRangeHours(rangeHours)
             manager.requestPinAppWidget(provider, null, null)
         } else {
             Toast.makeText(

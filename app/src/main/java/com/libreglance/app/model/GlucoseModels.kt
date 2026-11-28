@@ -105,6 +105,126 @@ data class PatientInfo(
     val accountId: String = ""
 )
 
+enum class ProfilePreset(
+    val labelDe: String,
+    val veryLowMgDl: Int,
+    val lowMgDl: Int,
+    val highMgDl: Int,
+    val veryHighMgDl: Int,
+    val targetTirPercent: Int,
+    val targetGmiPercent: Double
+) {
+    STANDARD("Standard (70–180)", 55, 70, 180, 250, 70, 7.0),
+    SENIOR("Senioren / Schonend (80–200)", 65, 80, 200, 260, 50, 7.5),
+    TIGHT("Streng / Sport (70–140)", 60, 70, 140, 180, 80, 6.0),
+    PREGNANCY("Schwangerschaft (63–140)", 54, 63, 140, 180, 70, 6.0),
+    CUSTOM("Individuell", 55, 70, 180, 250, 70, 7.0);
+}
+
+data class PersonProfile(
+    val id: String,
+    val displayName: String,
+    val preset: ProfilePreset = ProfilePreset.STANDARD,
+    val veryLowMgDl: Int = 55,
+    val lowMgDl: Int = 70,
+    val highMgDl: Int = 180,
+    val veryHighMgDl: Int = 250,
+    val targetTirPercent: Int = 70,
+    val targetGmiPercent: Double = 7.0,
+    val therapyNotes: String = "",
+    val isCustomCreated: Boolean = false
+) {
+    fun toAnalysisThresholds(base: AlarmThresholds = AlarmThresholds()): AlarmThresholds {
+        return base.copy(
+            veryLowMgDl = veryLowMgDl,
+            lowMgDl = lowMgDl,
+            highMgDl = highMgDl,
+            veryHighMgDl = veryHighMgDl
+        )
+    }
+
+    companion object {
+        fun fromPreset(
+            id: String,
+            displayName: String,
+            preset: ProfilePreset,
+            therapyNotes: String = "",
+            isCustomCreated: Boolean = false
+        ): PersonProfile = PersonProfile(
+            id = id,
+            displayName = displayName,
+            preset = preset,
+            veryLowMgDl = preset.veryLowMgDl,
+            lowMgDl = preset.lowMgDl,
+            highMgDl = preset.highMgDl,
+            veryHighMgDl = preset.veryHighMgDl,
+            targetTirPercent = preset.targetTirPercent,
+            targetGmiPercent = preset.targetGmiPercent,
+            therapyNotes = therapyNotes,
+            isCustomCreated = isCustomCreated
+        )
+    }
+}
+
+enum class CareEventCategory(val labelDe: String) {
+    MEAL("Mahlzeit / Snack"),
+    DRINK("Getränk"),
+    ACTIVITY("Aktivität"),
+    SLEEP("Schlaf")
+}
+
+enum class CareEventTemplate(
+    val category: CareEventCategory,
+    val labelDe: String,
+    val emoji: String,
+    val unitHintDe: String
+) {
+    BREAKFAST(CareEventCategory.MEAL, "Frühstück", "🍳", "g KH (optional)"),
+    LUNCH(CareEventCategory.MEAL, "Mittagessen", "🍽️", "g KH (optional)"),
+    DINNER(CareEventCategory.MEAL, "Abendessen", "🥘", "g KH (optional)"),
+    SNACK(CareEventCategory.MEAL, "Snack", "🍎", "g KH (optional)"),
+    WATER(CareEventCategory.DRINK, "Wasser", "💧", "ml (optional)"),
+    COFFEE(CareEventCategory.DRINK, "Kaffee", "☕", "ml (optional)"),
+    TEA(CareEventCategory.DRINK, "Tee", "🍵", "ml (optional)"),
+    WALK(CareEventCategory.ACTIVITY, "Spaziergang", "🚶", "Dauer in Min"),
+    WORKOUT(CareEventCategory.ACTIVITY, "Training / Sport", "🏃", "Dauer in Min"),
+    CYCLING(CareEventCategory.ACTIVITY, "Radfahren", "🚴", "Dauer in Min"),
+    DAILY_STEPS(CareEventCategory.ACTIVITY, "Schritte", "👟", "Schritte"),
+    SLEEP(CareEventCategory.SLEEP, "Schlafzyklus", "😴", "Dauer in Min");
+}
+
+data class CareEvent(
+    val id: String,
+    val timestampMs: Long,
+    val endTimestampMs: Long = timestampMs,
+    val patientId: String,
+    val patientName: String,
+    val template: CareEventTemplate,
+    val amountValue: Int = 0,
+    val note: String = "",
+    val source: String = "Manuell"
+) {
+    fun durationMinutes(): Long = ((endTimestampMs - timestampMs) / 60_000L).coerceAtLeast(0L)
+
+    fun formattedSummaryDe(): String {
+        val parts = ArrayList<String>(3)
+        parts.add("${template.emoji} ${template.labelDe}")
+        if (amountValue > 0) {
+            val unitStr = when (template) {
+                CareEventTemplate.DAILY_STEPS -> "$amountValue Schritte"
+                else -> when (template.category) {
+                    CareEventCategory.MEAL -> "${amountValue}g KH"
+                    CareEventCategory.DRINK -> "${amountValue} ml"
+                    CareEventCategory.ACTIVITY, CareEventCategory.SLEEP -> "${amountValue} Min"
+                }
+            }
+            parts.add(unitStr)
+        }
+        if (note.isNotBlank()) parts.add(note)
+        return parts.joinToString(" · ")
+    }
+}
+
 data class PatientSnapshot(
     val patient: PatientInfo,
     val latestReading: GlucoseReading? = null,
@@ -213,6 +333,8 @@ data class AppConfig(
     val patientId: String = "",
     val patientName: String = "",
     val unit: GlucoseUnit = GlucoseUnit.MG_DL,
+    val chartRangeHours: Int = 24,
+    val widgetChartRangeHours: Int = 24,
     val pollIntervalMinutes: Int = 1,
     val serviceEnabled: Boolean = false,
     val autoAcceptTou: Boolean = true,
@@ -249,12 +371,39 @@ data class AppState(
     val history: List<GlucosePoint> = emptyList(),
     val patients: List<PatientInfo> = emptyList(),
     val patientSnapshots: Map<String, PatientSnapshot> = emptyMap(),
+    val profiles: Map<String, PersonProfile> = emptyMap(),
+    val eventRevision: Int = 0,
     val connectionState: ConnectionState = ConnectionState.IDLE,
     val statusMessage: String = "Nicht verbunden",
     val snoozeUntilMs: Long = 0L,
     val lastSyncMs: Long = 0L
 ) {
     fun isSnoozed(nowMs: Long = System.currentTimeMillis()): Boolean = snoozeUntilMs > nowMs
+
+    fun profileForPatient(patientId: String?): PersonProfile {
+        val targetId = patientId?.trim().orEmpty().ifEmpty { config.patientId }
+        if (targetId.isNotEmpty()) {
+            profiles[targetId]?.let { return it }
+            val knownName = patients.firstOrNull { it.id == targetId }?.displayName
+                ?: config.patientName.ifBlank { "Standard-Profil" }
+            return PersonProfile(
+                id = targetId,
+                displayName = knownName,
+                veryLowMgDl = config.alarms.veryLowMgDl,
+                lowMgDl = config.alarms.lowMgDl,
+                highMgDl = config.alarms.highMgDl,
+                veryHighMgDl = config.alarms.veryHighMgDl
+            )
+        }
+        return PersonProfile(
+            id = "default",
+            displayName = config.patientName.ifBlank { "Standard-Profil" },
+            veryLowMgDl = config.alarms.veryLowMgDl,
+            lowMgDl = config.alarms.lowMgDl,
+            highMgDl = config.alarms.highMgDl,
+            veryHighMgDl = config.alarms.veryHighMgDl
+        )
+    }
 
     fun snapshotForPatient(patientId: String?): PatientSnapshot? {
         val targetId = patientId?.trim().orEmpty()
@@ -318,6 +467,67 @@ object GlucoseMath {
 object ChartTimeScale {
     const val WINDOW_24H_MS = 24L * 60L * 60L * 1000L
     const val GAP_BREAK_MS = 45L * 60L * 1000L
+    const val Y_AXIS_MIN_MG_DL = 50f
+    const val Y_AXIS_MAX_MG_DL = 250f
+    const val WIDGET_Y_AXIS_MIN_MG_DL = 50f
+    const val WIDGET_Y_AXIS_MAX_MG_DL = 200f
+    const val WIDGET_REFERENCE_LINE_MG_DL = 100f
+    val SUPPORTED_RANGE_HOURS = listOf(24, 12, 6, 3, 1)
+    val WIDGET_RANGE_HOURS = listOf(24, 12, 6, 3, 2, 1)
+    val Y_AXIS_TICKS_MG_DL = listOf(50, 80, 180, 250)
+    val WIDGET_Y_AXIS_TICKS_MG_DL = listOf(50, 100, 150, 200)
+
+    fun normalizeRangeHours(hours: Int): Int {
+        return if (hours in SUPPORTED_RANGE_HOURS) hours else 24
+    }
+
+    fun normalizeWidgetRangeHours(hours: Int): Int {
+        return if (hours in WIDGET_RANGE_HOURS) hours else 24
+    }
+
+    /**
+     * Returns clock-aligned timestamps inside [startMs, endMs] using a step
+     * matched to the selected chart range:
+     *  - 24h -> every 3h
+     *  - 12h -> every 2h
+     *  -  6h -> every 1h
+     *  -  3h -> every 30 min
+     *  -  2h -> every 30 min
+     *  -  1h -> every 15 min
+     */
+    fun computeTicksForRangeHours(
+        startMs: Long,
+        endMs: Long,
+        rangeHours: Int,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): List<Long> {
+        if (endMs <= startMs) return emptyList()
+        val stepMinutes = when (normalizeWidgetRangeHours(rangeHours)) {
+            1 -> 15
+            2, 3 -> 30
+            6 -> 60
+            12 -> 120
+            else -> 180
+        }
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = startMs
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            val totalMinutesOfDay = get(Calendar.HOUR_OF_DAY) * 60 + get(Calendar.MINUTE)
+            val alignedMinutes = (totalMinutesOfDay / stepMinutes) * stepMinutes
+            set(Calendar.HOUR_OF_DAY, alignedMinutes / 60)
+            set(Calendar.MINUTE, alignedMinutes % 60)
+        }
+        while (cal.timeInMillis < startMs) {
+            cal.add(Calendar.MINUTE, stepMinutes)
+        }
+        val ticks = ArrayList<Long>(10)
+        while (cal.timeInMillis <= endMs) {
+            ticks.add(cal.timeInMillis)
+            cal.add(Calendar.MINUTE, stepMinutes)
+        }
+        return ticks
+    }
 
     /**
      * Returns clock-aligned 3-hour timestamps (00:00, 03:00, 06:00, ..., 21:00)
@@ -327,26 +537,7 @@ object ChartTimeScale {
         startMs: Long,
         endMs: Long,
         timeZone: TimeZone = TimeZone.getDefault()
-    ): List<Long> {
-        if (endMs <= startMs) return emptyList()
-        val cal = Calendar.getInstance(timeZone).apply {
-            timeInMillis = startMs
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            val alignedHour = (get(Calendar.HOUR_OF_DAY) / 3) * 3
-            set(Calendar.HOUR_OF_DAY, alignedHour)
-        }
-        while (cal.timeInMillis < startMs) {
-            cal.add(Calendar.HOUR_OF_DAY, 3)
-        }
-        val ticks = ArrayList<Long>(9)
-        while (cal.timeInMillis <= endMs) {
-            ticks.add(cal.timeInMillis)
-            cal.add(Calendar.HOUR_OF_DAY, 3)
-        }
-        return ticks
-    }
+    ): List<Long> = computeTicksForRangeHours(startMs, endMs, 24, timeZone)
 
     fun formatTickHour(timestampMs: Long, timeZone: TimeZone = TimeZone.getDefault()): String {
         val fmt = SimpleDateFormat("HH:mm", Locale.GERMANY)

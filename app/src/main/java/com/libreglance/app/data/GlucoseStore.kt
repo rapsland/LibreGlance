@@ -6,6 +6,9 @@ import com.libreglance.app.model.AlarmThresholds
 import com.libreglance.app.model.AlarmType
 import com.libreglance.app.model.AppConfig
 import com.libreglance.app.model.AppState
+import com.libreglance.app.model.CareEvent
+import com.libreglance.app.model.CareEventTemplate
+import com.libreglance.app.model.ChartTimeScale
 import com.libreglance.app.model.ConnectionState
 import com.libreglance.app.model.GlucosePoint
 import com.libreglance.app.model.GlucoseReading
@@ -13,6 +16,8 @@ import com.libreglance.app.model.GlucoseUnit
 import com.libreglance.app.model.LibreAccount
 import com.libreglance.app.model.PatientInfo
 import com.libreglance.app.model.PatientSnapshot
+import com.libreglance.app.model.PersonProfile
+import com.libreglance.app.model.ProfilePreset
 import com.libreglance.app.model.TrendArrow
 import com.libreglance.app.model.WatchDisplayStyle
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,9 +29,29 @@ import kotlin.math.sin
 class GlucoseStore(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val logManager: GlucoseLogManager = GlucoseLogManager(context.applicationContext)
 
-    private val _state = MutableStateFlow(loadInitialState())
+    private val _state = MutableStateFlow(loadInitialState().also { initial ->
+        backfillLogIfNeeded(initial)
+    })
     val state: StateFlow<AppState> = _state.asStateFlow()
+
+    private fun backfillLogIfNeeded(initial: AppState) {
+        if (logManager.totalEntryCount() == 0) {
+            for ((_, snap) in initial.patientSnapshots) {
+                if (snap.latestReading != null || snap.history.isNotEmpty()) {
+                    logManager.recordPatientData(snap.patient, snap.latestReading, snap.history)
+                }
+            }
+            if (initial.patientSnapshots.isEmpty() && (initial.latestReading != null || initial.history.isNotEmpty())) {
+                val p = PatientInfo(
+                    id = initial.config.patientId.ifBlank { "default" },
+                    displayName = initial.config.patientName.ifBlank { "Sensor" }
+                )
+                logManager.recordPatientData(p, initial.latestReading, initial.history)
+            }
+        }
+    }
 
     @Synchronized
     fun currentState(): AppState = _state.value
@@ -264,6 +289,8 @@ class GlucoseStore(context: Context) {
             putString(KEY_PATIENT_ID, updated.patientId)
             putString(KEY_PATIENT_NAME, updated.patientName)
             putString(KEY_UNIT, updated.unit.name)
+            putInt(KEY_CHART_RANGE_HOURS, ChartTimeScale.normalizeRangeHours(updated.chartRangeHours))
+            putInt(KEY_WIDGET_CHART_RANGE_HOURS, ChartTimeScale.normalizeWidgetRangeHours(updated.widgetChartRangeHours))
             putInt(KEY_POLL_MIN, updated.pollIntervalMinutes.coerceIn(1, 15))
             putBoolean(KEY_SERVICE_ENABLED, updated.serviceEnabled)
             putBoolean(KEY_AUTO_TOU, updated.autoAcceptTou)
@@ -358,6 +385,7 @@ class GlucoseStore(context: Context) {
                 history = merged,
                 lastSyncMs = now
             )
+            logManager.recordPatientData(patient, patReading, patGraphPoints)
             return patReading to merged
         }
 
@@ -376,6 +404,11 @@ class GlucoseStore(context: Context) {
             }
             mergedMap[reading.timestampMs] = GlucosePoint(reading.timestampMs, reading.mgDl)
             selectedMergedHistory = mergedMap.values.sortedBy { it.timestampMs }.takeLast(1500)
+            val fallbackPatient = PatientInfo(
+                id = _state.value.config.patientId.ifBlank { "default" },
+                displayName = _state.value.config.patientName.ifBlank { "Sensor" }
+            )
+            logManager.recordPatientData(fallbackPatient, reading, graphPoints)
         }
 
         // Save all additional patients fetched in the same sync cycle
@@ -422,16 +455,122 @@ class GlucoseStore(context: Context) {
             _state.value.config
         }
 
+        val updatedProfiles = LinkedHashMap<String, PersonProfile>(_state.value.profiles)
+        for (p in effectivePatients) {
+            val existingProf = updatedProfiles[p.id]
+            if (existingProf == null) {
+                updatedProfiles[p.id] = PersonProfile(id = p.id, displayName = p.displayName)
+            } else if (!existingProf.isCustomCreated && p.displayName.isNotBlank()) {
+                updatedProfiles[p.id] = existingProf.copy(displayName = p.displayName)
+            }
+        }
+        persistProfiles(updatedProfiles.values.toList())
+
         _state.value = _state.value.copy(
             config = updatedConfig,
             latestReading = reading,
             history = selectedMergedHistory,
             patients = effectivePatients,
             patientSnapshots = updatedSnapshots,
+            profiles = updatedProfiles,
             connectionState = connectionState,
             statusMessage = statusMessage,
             lastSyncMs = now
         )
+    }
+
+    @Synchronized
+    fun upsertProfile(profile: PersonProfile) {
+        val cur = _state.value
+        val updatedProfiles = LinkedHashMap<String, PersonProfile>(cur.profiles)
+        updatedProfiles[profile.id] = profile
+        persistProfiles(updatedProfiles.values.toList())
+
+        val updatedPatients = cur.patients.toMutableList()
+        val patIdx = updatedPatients.indexOfFirst { it.id == profile.id }
+        if (patIdx >= 0) {
+            updatedPatients[patIdx] = updatedPatients[patIdx].copy(displayName = profile.displayName)
+        } else if (profile.isCustomCreated) {
+            updatedPatients.add(PatientInfo(id = profile.id, displayName = profile.displayName, accountId = "custom"))
+        }
+
+        val updatedSnapshots = LinkedHashMap<String, PatientSnapshot>(cur.patientSnapshots)
+        val existingSnap = updatedSnapshots[profile.id]
+        if (existingSnap != null) {
+            updatedSnapshots[profile.id] = existingSnap.copy(
+                patient = existingSnap.patient.copy(displayName = profile.displayName)
+            )
+        } else if (profile.isCustomCreated) {
+            updatedSnapshots[profile.id] = PatientSnapshot(
+                patient = PatientInfo(id = profile.id, displayName = profile.displayName, accountId = "custom")
+            )
+        }
+
+        prefs.edit().putString(KEY_PATIENTS_META, encodePatients(updatedPatients)).apply()
+        val updatedCfg = if (cur.config.patientId == profile.id) {
+            cur.config.copy(patientName = profile.displayName)
+        } else {
+            cur.config
+        }
+        _state.value = cur.copy(
+            config = updatedCfg,
+            patients = updatedPatients,
+            patientSnapshots = updatedSnapshots,
+            profiles = updatedProfiles
+        )
+    }
+
+    @Synchronized
+    fun deleteCustomProfile(profileId: String) {
+        val cur = _state.value
+        val target = cur.profiles[profileId] ?: return
+        if (!target.isCustomCreated) return
+
+        val updatedProfiles = LinkedHashMap<String, PersonProfile>(cur.profiles).apply { remove(profileId) }
+        val p = profileKeyPrefix(profileId)
+        prefs.edit().apply {
+            remove("${p}name")
+            remove("${p}preset")
+            remove("${p}vlow")
+            remove("${p}low")
+            remove("${p}high")
+            remove("${p}vhigh")
+            remove("${p}tir")
+            remove("${p}gmi")
+            remove("${p}notes")
+            remove("${p}custom")
+        }.apply()
+        persistProfiles(updatedProfiles.values.toList())
+
+        val updatedPatients = cur.patients.filterNot { it.id == profileId && it.accountId == "custom" }
+        val updatedSnapshots = LinkedHashMap<String, PatientSnapshot>(cur.patientSnapshots).apply {
+            if (updatedPatients.none { it.id == profileId }) remove(profileId)
+        }
+        prefs.edit().putString(KEY_PATIENTS_META, encodePatients(updatedPatients)).apply()
+        _state.value = cur.copy(
+            patients = updatedPatients,
+            patientSnapshots = updatedSnapshots,
+            profiles = updatedProfiles
+        )
+    }
+
+    @Synchronized
+    fun upsertCareEvent(event: CareEvent) {
+        logManager.upsertCareEvent(event)
+        _state.value = _state.value.copy(eventRevision = _state.value.eventRevision + 1)
+    }
+
+    @Synchronized
+    fun upsertCareEvents(events: List<CareEvent>) {
+        if (events.isEmpty()) return
+        logManager.upsertCareEvents(events)
+        _state.value = _state.value.copy(eventRevision = _state.value.eventRevision + 1)
+    }
+
+    @Synchronized
+    fun deleteCareEvent(eventId: String) {
+        logManager.deleteCareEvent(eventId)
+        _state.value = _state.value.copy(eventRevision = _state.value.eventRevision + 1)
     }
 
     @Synchronized
@@ -486,7 +625,48 @@ class GlucoseStore(context: Context) {
 
     @Synchronized
     fun clearWidgetConfig(widgetId: Int) {
-        prefs.edit().remove("$KEY_WIDGET_PATIENT_PREFIX$widgetId").apply()
+        prefs.edit()
+            .remove("$KEY_WIDGET_PATIENT_PREFIX$widgetId")
+            .remove("$KEY_WIDGET_RANGE_PREFIX$widgetId")
+            .apply()
+    }
+
+    @Synchronized
+    fun setWidgetChartRangeHours(widgetId: Int, hours: Int) {
+        val safe = ChartTimeScale.normalizeWidgetRangeHours(hours)
+        prefs.edit().putInt("$KEY_WIDGET_RANGE_PREFIX$widgetId", safe).apply()
+    }
+
+    @Synchronized
+    fun getWidgetChartRangeHours(widgetId: Int, defaultHours: Int = _state.value.config.widgetChartRangeHours): Int {
+        val key = "$KEY_WIDGET_RANGE_PREFIX$widgetId"
+        return if (prefs.contains(key)) {
+            ChartTimeScale.normalizeWidgetRangeHours(prefs.getInt(key, defaultHours))
+        } else {
+            ChartTimeScale.normalizeWidgetRangeHours(defaultHours)
+        }
+    }
+
+    @Synchronized
+    fun hasWidgetRangeBinding(widgetId: Int): Boolean {
+        return prefs.contains("$KEY_WIDGET_RANGE_PREFIX$widgetId")
+    }
+
+    @Synchronized
+    fun setPendingPinChartRangeHours(hours: Int?) {
+        if (hours == null) {
+            prefs.edit().remove(KEY_PENDING_PIN_RANGE).apply()
+        } else {
+            prefs.edit().putInt(KEY_PENDING_PIN_RANGE, ChartTimeScale.normalizeWidgetRangeHours(hours)).apply()
+        }
+    }
+
+    @Synchronized
+    fun consumePendingPinChartRangeHours(): Int? {
+        if (!prefs.contains(KEY_PENDING_PIN_RANGE)) return null
+        val value = ChartTimeScale.normalizeWidgetRangeHours(prefs.getInt(KEY_PENDING_PIN_RANGE, 24))
+        prefs.edit().remove(KEY_PENDING_PIN_RANGE).apply()
+        return value
     }
 
     @Synchronized
@@ -613,6 +793,88 @@ class GlucoseStore(context: Context) {
         val activePatient = if (activeId == p2.id) p2 else p1
         val activePair = if (activeId == p2.id) pair2 else pair1
 
+        // Seed 5 days of historical demo points + sample meals/drinks/activities/sleep cycles for Day-Rewind
+        val multiDayPoints1 = ArrayList<GlucosePoint>(pair1.second)
+        val multiDayPoints2 = ArrayList<GlucosePoint>(pair2.second)
+        for (h in 1440 downTo 290 step 3) {
+            val ts = now - h * 5 * 60_000L
+            val v1 = (118 + (sin(h / 11.0) * 30.0).roundToInt()).coerceIn(60, 225)
+            val v2 = (148 + (sin(h / 13.0 + 1.4) * 34.0).roundToInt()).coerceIn(72, 240)
+            multiDayPoints1.add(GlucosePoint(ts, v1))
+            multiDayPoints2.add(GlucosePoint(ts, v2))
+        }
+        logManager.recordPatientData(p1, pair1.first, multiDayPoints1)
+        logManager.recordPatientData(p2, pair2.first, multiDayPoints2)
+
+        if (logManager.totalEventCount() == 0) {
+            val demoEvents = ArrayList<CareEvent>()
+            for (dayOffset in 0..3) {
+                val cal = java.util.Calendar.getInstance().apply {
+                    timeInMillis = now - dayOffset * 24L * 3_600_000L
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }
+                fun atHour(h: Int, m: Int): Long {
+                    cal.set(java.util.Calendar.HOUR_OF_DAY, h)
+                    cal.set(java.util.Calendar.MINUTE, m)
+                    return cal.timeInMillis
+                }
+                val sleepEnd = atHour(6, 45)
+                val sleepStart = sleepEnd - (7 * 60 + 25) * 60_000L
+                if (sleepEnd <= now) {
+                    demoEvents.add(
+                        CareEvent(
+                            id = "demo_sleep_$dayOffset",
+                            timestampMs = sleepStart,
+                            endTimestampMs = sleepEnd,
+                            patientId = p1.id,
+                            patientName = p1.displayName,
+                            template = CareEventTemplate.SLEEP,
+                            amountValue = 445,
+                            note = "Tief 1h 50m · Leicht 4h 10m · REM 1h 25m",
+                            source = "Huawei Health"
+                        )
+                    )
+                }
+                val bf = atHour(7, 45)
+                if (bf <= now) {
+                    demoEvents.add(CareEvent("demo_bf_$dayOffset", bf, bf, p1.id, p1.displayName, CareEventTemplate.BREAKFAST, 42, "Haferflocken & Obst"))
+                }
+                val coffee = atHour(9, 30)
+                if (coffee <= now) {
+                    demoEvents.add(CareEvent("demo_cf_$dayOffset", coffee, coffee, p1.id, p1.displayName, CareEventTemplate.COFFEE, 250, "ungesüßt"))
+                }
+                val lunch = atHour(12, 45)
+                if (lunch <= now) {
+                    demoEvents.add(CareEvent("demo_lu_$dayOffset", lunch, lunch, p1.id, p1.displayName, CareEventTemplate.LUNCH, 55, "Vollkornreis & Gemüse"))
+                }
+                val walkStart = atHour(15, 30)
+                if (walkStart <= now) {
+                    demoEvents.add(
+                        CareEvent(
+                            id = "demo_wk_$dayOffset",
+                            timestampMs = walkStart,
+                            endTimestampMs = walkStart + 38 * 60_000L,
+                            patientId = p1.id,
+                            patientName = p1.displayName,
+                            template = CareEventTemplate.WALK,
+                            amountValue = 38,
+                            note = "Zügiger Spaziergang",
+                            source = "Huawei Health"
+                        )
+                    )
+                }
+            }
+            logManager.upsertCareEvents(demoEvents)
+        }
+
+        if (!_state.value.profiles.containsKey(p1.id)) {
+            upsertProfile(PersonProfile.fromPreset(p1.id, p1.displayName, ProfilePreset.STANDARD, "Standard-Ziel 70–180"))
+        }
+        if (!_state.value.profiles.containsKey(p2.id)) {
+            upsertProfile(PersonProfile.fromPreset(p2.id, p2.displayName, ProfilePreset.SENIOR, "Senioren-Ziel 80–200"))
+        }
+
         updateConfig { it.copy(demoMode = true) }
         saveReadingAndHistory(
             reading = activePair.first,
@@ -664,6 +926,8 @@ class GlucoseStore(context: Context) {
             patientId = prefs.getString(KEY_PATIENT_ID, "").orEmpty(),
             patientName = prefs.getString(KEY_PATIENT_NAME, "").orEmpty(),
             unit = unit,
+            chartRangeHours = ChartTimeScale.normalizeRangeHours(prefs.getInt(KEY_CHART_RANGE_HOURS, 24)),
+            widgetChartRangeHours = ChartTimeScale.normalizeWidgetRangeHours(prefs.getInt(KEY_WIDGET_CHART_RANGE_HOURS, 24)),
             pollIntervalMinutes = prefs.getInt(KEY_POLL_MIN, 1).coerceIn(1, 15),
             serviceEnabled = prefs.getBoolean(KEY_SERVICE_ENABLED, false),
             autoAcceptTou = firstAcc?.autoAcceptTou ?: legacyAutoTou,
@@ -751,17 +1015,86 @@ class GlucoseStore(context: Context) {
             else -> "Bitte LibreLinkUp verbinden oder Demo starten"
         }
 
+        val loadedProfiles = LinkedHashMap<String, PersonProfile>()
+        for (prof in loadSavedProfiles()) {
+            loadedProfiles[prof.id] = prof
+        }
+        for (p in savedPatients) {
+            if (!loadedProfiles.containsKey(p.id)) {
+                loadedProfiles[p.id] = PersonProfile(
+                    id = p.id,
+                    displayName = p.displayName,
+                    veryLowMgDl = config.alarms.veryLowMgDl,
+                    lowMgDl = config.alarms.lowMgDl,
+                    highMgDl = config.alarms.highMgDl,
+                    veryHighMgDl = config.alarms.veryHighMgDl
+                )
+            }
+        }
+
         return AppState(
             config = config,
             latestReading = reading,
             history = history,
             patients = savedPatients,
             patientSnapshots = snapshots,
+            profiles = loadedProfiles,
             connectionState = connState,
             statusMessage = msg,
             snoozeUntilMs = prefs.getLong(KEY_SNOOZE_UNTIL, 0L),
             lastSyncMs = prefs.getLong(KEY_LAST_SYNC, 0L)
         )
+    }
+
+    private fun persistProfiles(profiles: List<PersonProfile>) {
+        prefs.edit().apply {
+            putString(KEY_PROFILE_IDS, profiles.joinToString("\n") { it.id })
+            for (prof in profiles) {
+                val p = profileKeyPrefix(prof.id)
+                putString("${p}name", prof.displayName)
+                putString("${p}preset", prof.preset.name)
+                putInt("${p}vlow", prof.veryLowMgDl)
+                putInt("${p}low", prof.lowMgDl)
+                putInt("${p}high", prof.highMgDl)
+                putInt("${p}vhigh", prof.veryHighMgDl)
+                putInt("${p}tir", prof.targetTirPercent)
+                putFloat("${p}gmi", prof.targetGmiPercent.toFloat())
+                putString("${p}notes", prof.therapyNotes)
+                putBoolean("${p}custom", prof.isCustomCreated)
+            }
+        }.apply()
+    }
+
+    private fun loadSavedProfiles(): List<PersonProfile> {
+        val rawIds = prefs.getString(KEY_PROFILE_IDS, "").orEmpty()
+        if (rawIds.isBlank()) return emptyList()
+        return rawIds.split("\n").mapNotNull { raw ->
+            val id = raw.trim()
+            if (id.isEmpty()) return@mapNotNull null
+            val p = profileKeyPrefix(id)
+            val name = prefs.getString("${p}name", "").orEmpty()
+            if (name.isBlank()) return@mapNotNull null
+            val presetName = prefs.getString("${p}preset", ProfilePreset.STANDARD.name)
+            val preset = ProfilePreset.entries.firstOrNull { it.name == presetName } ?: ProfilePreset.STANDARD
+            PersonProfile(
+                id = id,
+                displayName = name,
+                preset = preset,
+                veryLowMgDl = prefs.getInt("${p}vlow", preset.veryLowMgDl),
+                lowMgDl = prefs.getInt("${p}low", preset.lowMgDl),
+                highMgDl = prefs.getInt("${p}high", preset.highMgDl),
+                veryHighMgDl = prefs.getInt("${p}vhigh", preset.veryHighMgDl),
+                targetTirPercent = prefs.getInt("${p}tir", preset.targetTirPercent),
+                targetGmiPercent = prefs.getFloat("${p}gmi", preset.targetGmiPercent.toFloat()).toDouble(),
+                therapyNotes = prefs.getString("${p}notes", "").orEmpty(),
+                isCustomCreated = prefs.getBoolean("${p}custom", false)
+            )
+        }
+    }
+
+    private fun profileKeyPrefix(profileId: String): String {
+        val safe = profileId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        return "prof_${safe}_"
     }
 
     private fun loadSavedAccounts(): List<LibreAccount> {
@@ -849,6 +1182,8 @@ class GlucoseStore(context: Context) {
         private const val KEY_PATIENT_ID = "llu_patient_id"
         private const val KEY_PATIENT_NAME = "llu_patient_name"
         private const val KEY_UNIT = "glucose_unit"
+        private const val KEY_CHART_RANGE_HOURS = "chart_range_hours"
+        private const val KEY_WIDGET_CHART_RANGE_HOURS = "widget_chart_range_hours"
         private const val KEY_POLL_MIN = "poll_interval_min"
         private const val KEY_SERVICE_ENABLED = "service_enabled"
         private const val KEY_AUTO_TOU = "auto_accept_tou"
@@ -887,8 +1222,11 @@ class GlucoseStore(context: Context) {
         private const val KEY_LAST_ALARM_TIME = "last_alarm_time"
         private const val KEY_LAST_WATCH_PUSH = "last_watch_push"
         private const val KEY_PATIENTS_META = "patients_meta_v1"
+        private const val KEY_PROFILE_IDS = "profile_ids_v1"
         private const val KEY_ACCOUNT_IDS = "llu_account_ids_v1"
         private const val KEY_WIDGET_PATIENT_PREFIX = "widget_patient_"
+        private const val KEY_WIDGET_RANGE_PREFIX = "widget_range_"
         private const val KEY_PENDING_PIN_PATIENT = "pending_pin_patient"
+        private const val KEY_PENDING_PIN_RANGE = "pending_pin_range"
     }
 }

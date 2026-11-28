@@ -49,6 +49,7 @@ class GraphGlucoseWidget : AppWidgetProvider() {
             val store = LibreGlanceApp.instance.store
             val state = store.currentState()
             val boundPatientId = WidgetUpdater.resolveBoundPatientId(store, widgetId)
+            val rangeHours = WidgetUpdater.resolveBoundChartRangeHours(store, widgetId, state.config.widgetChartRangeHours)
             val snapshot = state.snapshotForPatient(boundPatientId)
             val views = RemoteViews(context.packageName, R.layout.widget_graph)
             val reading = snapshot?.latestReading
@@ -57,12 +58,13 @@ class GraphGlucoseWidget : AppWidgetProvider() {
             val unit = state.config.unit
             val color = snapshot?.classifyColorArgb(state.config.alarms) ?: 0xFF94A3B8.toInt()
 
-            if (personName.isNotEmpty()) {
-                views.setTextViewText(R.id.widget_person, personName)
-                views.setViewVisibility(R.id.widget_person, View.VISIBLE)
+            val headerLabel = if (personName.isNotEmpty()) {
+                "$personName · ${rangeHours} Std"
             } else {
-                views.setViewVisibility(R.id.widget_person, View.GONE)
+                "${rangeHours} Std"
             }
+            views.setTextViewText(R.id.widget_person, headerLabel)
+            views.setViewVisibility(R.id.widget_person, View.VISIBLE)
 
             if (reading != null) {
                 views.setTextViewText(R.id.widget_value, unit.formatValue(reading.mgDl))
@@ -100,6 +102,7 @@ class GraphGlucoseWidget : AppWidgetProvider() {
                 points = history,
                 thresholds = state.config.alarms,
                 unit = unit,
+                rangeHours = rangeHours,
                 widthPx = (minWdp * density).toInt().coerceIn(560, 1100),
                 heightPx = (minHdp * density).toInt().coerceIn(190, 420)
             )
@@ -152,6 +155,18 @@ object WidgetUpdater {
             return pending
         }
         return ""
+    }
+
+    fun resolveBoundChartRangeHours(store: GlucoseStore, widgetId: Int, defaultHours: Int): Int {
+        if (store.hasWidgetRangeBinding(widgetId)) {
+            return store.getWidgetChartRangeHours(widgetId, defaultHours)
+        }
+        val pending = store.consumePendingPinChartRangeHours()
+        if (pending != null) {
+            store.setWidgetChartRangeHours(widgetId, pending)
+            return pending
+        }
+        return store.getWidgetChartRangeHours(widgetId, defaultHours)
     }
 
     fun updateWidgetById(context: Context, widgetId: Int) {

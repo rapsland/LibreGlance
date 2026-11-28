@@ -2,6 +2,36 @@
 
 Alle wichtigen Änderungen an **LibreGlance** werden in dieser Datei dokumentiert.
 
+## [1.9.0] - 2026-11-26
+
+### Neu
+- **Individuelle Personen-Profile & Analyse-Kriterien**: Jede Person erhält eigene Zielbereiche, Grenzwerte und Ziel-TIR-Quoten mit 1-Tap-Vorlagen (*Standard 70–180*, *Senioren 80–200*, *Streng/Sport 70–140*, *Schwangerschaft 63–140*, *Individuell*). Zusätzlich können eigene Profile unabhängig angelegt und bearbeitet werden.
+- **Mahlzeiten-, Getränke- & Aktivitäten-Tagebuch**: Schnelleinträge mit Vorlagen für **Frühstück, Mittagessen, Abendessen, Snack**, **Getränke (Wasser, Kaffee, Tee)** sowie **Aktivitäten & Schlaf** – inklusive Darstellung direkt auf der Blutzuckerkurve und automatischer **2-Stunden-Blutzucker-Wirkungsanalyse**.
+- **Huawei Smartwatch / Health Connect Import (Bewegungsprofil & Schlafzyklen)**: Direkte Android-Health-Connect-Anbindung (ohne Drittanbieter-Cloud) zum Einlesen von **Schlafphasen (Tiefschlaf, Leichtschlaf, REM, Wach)**, **Trainings/Spaziergängen** und **Tagesschritten** aus Huawei Health (oder anderen Smartwatch-Apps).
+- **Tages-Rückspuler („Tag für Tag“) & Tageszeit-Muster**: Interaktiver Tages-Navigator (Vor/Zurück-Buttons, Tages-Slider & Datums-Pills) zum Zurückspulen einzelner vergangener Tage (`00:00–24:00`) sowie 4-Phasen-Tageszeit-Muster (*Nacht*, *Morgen*, *Nachmittag*, *Abend*).
+
+## [1.8.0] - 2026-11-25
+
+### Neu
+- **Analyse-Tab (Gesamthistorie)**: Neuer Reiter **„Analyse“** in der unteren Navigationsleiste mit vollständiger Langzeit-Historie, Personen-/Zeitraum-Filter (`Alles`, `30 Tage`, `7 Tage`, `24 Std`), Auswertung (Durchschnitt, geschätzter HbA1c/GMI, Standardabweichung, Time-in-Range-Balken), interaktivem Gesamt-Verlaufsdiagramm und durchsuchbarer/scrollbarer Messwert-Liste.
+- **Dauerhafte Log-Datei & CSV-/PDF-Export**: Alle empfangenen Glukosewerte werden dauerhaft lokal in `glucose_log.csv` protokolliert (ohne 24h-Ablauf) und können im Tab *Analyse* auf Knopfdruck als **CSV** oder mehrseitiger **PDF-Bericht** (inkl. Statistik, Kurve und Tabelle) gespeichert oder geteilt werden.
+- **Interaktives Finger-Scrollen auf dem Verlauf**: Auf dem Verlaufsdiagramm in *Übersicht* (und *Analyse*) lässt sich per Fingerzeig/-ziehen jedes Zeitfenster inklusive exakter Uhrzeit und Blutzuckerwert abfahren sowie bei gezoomten Ansichten zeitlich zurück-/vorblättern.
+- **1-Std-Ansicht in der Übersicht**: Im Tab *Übersicht* ist jetzt neben `24 Std`, `12 Std`, `6 Std` und `3 Std` auch `1 Std` wählbar.
+
+### Geändert
+- **Widget-Skala 50–200 mit gestrichelter 100er-Linie**: Das Verlaufs-Widget (4×2) nutzt jetzt die feste Y-Achsen-Skala **50 bis 200** (`50`, `100`, `150`, `200`), wobei die **100-Linie** gut sichtbar gestrichelt hervorgehoben wird.
+
+## [1.7.0] - 2026-11-23
+
+### Neu
+- **Verlauf-Widget Zeitraum einstellbar (1–24 Std)**: Das Verlaufs-Widget unterstützt jetzt **24 Std, 12 Std, 6 Std, 3 Std, 2 Std und 1 Std** – einstellbar sowohl global im Tab *Übersicht* (Widget-Karte) als auch individuell pro Widget in der Widget-Konfiguration (`WidgetConfigActivity`), inkl. passender Uhrzeitachse (bis hin zu 15-Minuten-Markierungen bei 1 Std) und Y-Achse **50 · 80 · 180 · 250**.
+
+## [1.6.0] - 2026-11-23
+
+### Neu
+- **Umschaltbarer Verlaufszeitraum in der Übersicht**: Direkt über dem Diagramm lässt sich der Zeitraum zwischen **24 Std**, **12 Std**, **6 Std** und **3 Std** umschalten (wird dauerhaft gespeichert, inkl. passender Uhrzeitachse alle 3 Std / 2 Std / 1 Std / 30 Min).
+- **Y-Achse (50–250)**: Das Übersichts-Diagramm zeigt jetzt eine feste Glukose-Y-Achse von **50 bis 250** mit Beschriftungen und Rasterlinien bei **50, 80, 180 und 250** (automatisch umgerechnet bei `mmol/L`).
+
 ## [1.5.0] - 2026-11-22
 
 ### Geändert

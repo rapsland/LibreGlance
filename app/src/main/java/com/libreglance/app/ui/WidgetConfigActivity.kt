@@ -10,6 +10,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +26,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -42,12 +45,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.libreglance.app.LibreGlanceApp
+import com.libreglance.app.model.ChartTimeScale
 import com.libreglance.app.ui.theme.AccentCyan
 import com.libreglance.app.ui.theme.BgDark
 import com.libreglance.app.ui.theme.LibreGlanceTheme
 import com.libreglance.app.ui.theme.SurfaceCard
 import com.libreglance.app.ui.theme.SurfaceElevated
 import com.libreglance.app.ui.theme.TextMuted
+import com.libreglance.app.widget.GraphGlucoseWidget
 import com.libreglance.app.widget.WidgetUpdater
 
 class WidgetConfigActivity : ComponentActivity() {
@@ -75,13 +80,25 @@ class WidgetConfigActivity : ComponentActivity() {
         } else {
             store.consumePendingPinPatientId() ?: ""
         }
+        val providerClass = AppWidgetManager.getInstance(this).getAppWidgetInfo(appWidgetId)?.provider?.className
+        val isGraphWidget = providerClass == null || providerClass == GraphGlucoseWidget::class.java.name
+        val initialRangeHours = if (store.hasWidgetRangeBinding(appWidgetId)) {
+            store.getWidgetChartRangeHours(appWidgetId)
+        } else {
+            store.consumePendingPinChartRangeHours() ?: store.currentState().config.widgetChartRangeHours
+        }
 
         setContent {
             LibreGlanceTheme {
                 WidgetConfigScreen(
                     initialPatientId = initialPatientId,
-                    onConfirm = { chosenPatientId ->
+                    showRangeSelector = isGraphWidget,
+                    initialRangeHours = initialRangeHours,
+                    onConfirm = { chosenPatientId, chosenRangeHours ->
                         store.setWidgetPatientId(appWidgetId, chosenPatientId)
+                        if (isGraphWidget) {
+                            store.setWidgetChartRangeHours(appWidgetId, chosenRangeHours)
+                        }
                         WidgetUpdater.updateWidgetById(this, appWidgetId)
                         val result = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                         setResult(RESULT_OK, result)
@@ -94,17 +111,20 @@ class WidgetConfigActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun WidgetConfigScreen(
     initialPatientId: String,
-    onConfirm: (String) -> Unit,
+    showRangeSelector: Boolean,
+    initialRangeHours: Int,
+    onConfirm: (String, Int) -> Unit,
     onCancel: () -> Unit
 ) {
     val store = LibreGlanceApp.instance.store
     val state by store.state.collectAsState()
     val unit = state.config.unit
     var selectedPatientId by remember { mutableStateOf(initialPatientId) }
+    var selectedRangeHours by remember { mutableStateOf(ChartTimeScale.normalizeWidgetRangeHours(initialRangeHours)) }
 
     Scaffold(
         containerColor = BgDark,
@@ -177,6 +197,40 @@ private fun WidgetConfigScreen(
                 }
             }
 
+            if (showRangeSelector) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = SurfaceCard)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Verlaufs-Zeitraum für dieses Widget",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AccentCyan
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            ChartTimeScale.WIDGET_RANGE_HOURS.forEach { hours ->
+                                FilterChip(
+                                    selected = selectedRangeHours == hours,
+                                    onClick = { selectedRangeHours = hours },
+                                    label = { Text("$hours Std") }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(8.dp))
 
             Row(
@@ -190,7 +244,7 @@ private fun WidgetConfigScreen(
                     Text("Abbrechen")
                 }
                 Button(
-                    onClick = { onConfirm(selectedPatientId) },
+                    onClick = { onConfirm(selectedPatientId, selectedRangeHours) },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Übernehmen")

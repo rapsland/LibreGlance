@@ -1,4 +1,4 @@
-# LibreGlance – Lightweight FreeStyle Libre 3 Widget & Smartwatch Companion (`v1.5.0`)
+# LibreGlance – Lightweight FreeStyle Libre 3 Widget & Smartwatch Companion (`v1.9.0`)
 
 **LibreGlance** ist eine extrem schlanke Android-Zusatz-App für **FreeStyle Libre 3** (über LibreLinkUp), mit der du deinen aktuellen Blutzuckerwert, Trendpfeil, Delta und 24-Stunden-Verlauf direkt auf dem Android-Startbildschirm, dem Sperrbildschirm, in der Statusleiste sowie auf deiner **Smartwatch** ablesen kannst – **ohne die FreeStyle Libre 3 App öffnen zu müssen**.
 
@@ -11,7 +11,11 @@
 - **3 Multi-Personen Android-Startbildschirm-Widgets** (je Widget eine eigene Person / ein eigener Sensor wählbar, Name oben in kleiner Schrift):
   - **LibreGlance Riesen-Zahl (Senioren)**: Randlose, frei skalierbare Großschrift nur mit Personenname oben + reinem Zahlenwert ohne Einheit – ideal für optimale Lesbarkeit.
   - **LibreGlance Kompakt (2×1)**: Personenname, farbkodierter Blutzuckerwert, Trendpfeil (`↓↓ ↘ → ↗ ↑↑`), Delta, Messalter und direkter Aktualisieren-Button.
-  - **LibreGlance Verlauf (4×2)**: Personenname, Blutzuckerwert + **24-Stunden-Sparkline-Grafik** mit 3-Stunden-Uhrzeitachse (`00:00`, `03:00`, …) und grünem Zielbereichsband.
+  - **LibreGlance Verlauf (4×2)**: Personenname, Blutzuckerwert + **Verlaufskurve (einstellbar: 24 / 12 / 6 / 3 / 2 / 1 Std)** mit passender Uhrzeitachse, Y-Achse (`50–200` inkl. gestrichelter **100**-Referenzlinie) und grünem Zielbereichsband.
+- **Analyse-Tab, Tages-Rückspuler, Profile & Tagebuch (CSV / PDF)**:
+  - **Individuelle Profile & Analyse-Kriterien pro Person**: Eigene Zielbereiche & Vorlagen (*Standard*, *Senioren*, *Streng/Sport*, *Schwangerschaft*, *Individuell*) + Erstellen eigener Profile.
+  - **Tagebuch & Huawei Smartwatch Sync**: Vorlagen für *Frühstück, Mittagessen, Abendessen, Snack, Getränke (Wasser/Kaffee/Tee)* & *Aktivitäten* + Import von **Bewegungsprofil & Schlafzyklen (Tief/Leicht/REM)** aus **Huawei Health** via Android Health Connect – direkt auf der Kurve sichtbar inkl. 2h-Blutzucker-Reaktion.
+  - **Tag-für-Tag Rückspulen**: Beliebige vergangene Tage per Slider & Schnellwahl zurückspulen + 4-Phasen-Tagesmuster & CSV-/PDF-Arztbericht.
 - **Statusleisten- & Sperrbildschirm-Livewert**: Zeigt den aktuellen Blutzuckerwert direkt als Zahl oben in der Android-Statusleiste (`IMPORTANCE_LOW`, `setOngoing(true)`, `setLocalOnly(true)` → weckt die Smartwatch nicht im Minutentakt).
 - **Smartwatch-Alarme & Push-Benachrichtigungen**:
   - **Seniorenfreundliche Anzeige**: Zeigt **Wert + Trend (`Stabil →`, `Steigend ↗`, `Fallend ↘`) + `NIEDRIG` / `HOCH`** ohne Einheit (`mg/dL`/`mmol/L`) in 3 wählbaren Zahlen-Stilen (`1️⃣2️⃣8️⃣`, `１２８`, `128`).
@@ -49,7 +53,7 @@
 
 ## Build, Tests & Versionierung
 
-Die App-Version wird zentral über [version.properties](version.properties) verwaltet (aktuell `1.5.0`, siehe [CHANGELOG.md](CHANGELOG.md)).
+Die App-Version wird zentral über [version.properties](version.properties) verwaltet (aktuell `1.9.0`, siehe [CHANGELOG.md](CHANGELOG.md)).
 
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Microsoft\jdk-17.0.21.21-hotspot"

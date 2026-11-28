@@ -2,10 +2,10 @@
 <resources>
     <string name="app_name">LibreGlance</string>
     <string name="widget_compact_label">LibreGlance Kompakt</string>
-    <string name="widget_graph_label">LibreGlance Verlauf (24h)</string>
+    <string name="widget_graph_label">LibreGlance Verlauf</string>
     <string name="widget_senior_label">LibreGlance Riesen-Zahl</string>
     <string name="widget_compact_desc">Blutzucker, Trendpfeil, Delta und Alter direkt auf dem Startbildschirm.</string>
-    <string name="widget_graph_desc">Blutzuckerwert mit 24-Stunden-Kurve, Uhrzeit-Achse (alle 3 Std.) und Zielbereich.</string>
+    <string name="widget_graph_desc">Blutzuckerwert mit Verlaufskurve (1–24 Std. einstellbar), Uhrzeit-Achse und Zielbereich.</string>
     <string name="widget_senior_desc">Extra großer Blutzuckerwert ohne Einheit – ideal für optimale Lesbarkeit.</string>
     <string name="channel_live_name">Live-Blutzucker (Statusleiste)</string>
     <string name="channel_live_desc">Stille Live-Anzeige nur auf dem Handy. Wird nicht an die Smartwatch weitergeleitet.</string>

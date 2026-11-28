@@ -124,12 +124,14 @@ object WidgetRenderer {
     }
 
     /**
-     * Renders a crisp 24-hour glucose sparkline with target zone shading and 3-hour time labels.
+     * Renders a crisp glucose sparkline for the configured range (1h..24h)
+     * with target zone shading, 50..200 Y-axis scale (100 dashed), and adaptive time labels.
      */
     fun renderSparklineBitmap(
         points: List<GlucosePoint>,
         thresholds: AlarmThresholds,
         unit: GlucoseUnit,
+        rangeHours: Int = 24,
         widthPx: Int = 720,
         heightPx: Int = 220,
         nowMs: Long = System.currentTimeMillis()
@@ -139,20 +141,21 @@ object WidgetRenderer {
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
-        val windowMs = ChartTimeScale.WINDOW_24H_MS
+        val safeHours = ChartTimeScale.normalizeWidgetRangeHours(rangeHours)
+        val windowMs = safeHours * 60L * 60L * 1000L
         val startMs = nowMs - windowMs
         val recent = points.filter { it.timestampMs >= startMs }.sortedBy { it.timestampMs }
 
         val padLeft = 58f
         val padRight = 22f
-        val padTop = 14f
+        val padTop = 16f
         val padBottom = 34f
         val chartW = w - padLeft - padRight
         val chartH = h - padTop - padBottom
         val axisBottomY = padTop + chartH
 
-        val minVal = min(50f, (recent.minOfOrNull { it.mgDl } ?: 60).toFloat() - 10f)
-        val maxVal = max(240f, (recent.maxOfOrNull { it.mgDl } ?: 200).toFloat() + 15f)
+        val minVal = ChartTimeScale.WIDGET_Y_AXIS_MIN_MG_DL
+        val maxVal = ChartTimeScale.WIDGET_Y_AXIS_MAX_MG_DL
 
         fun yFor(mgDl: Float): Float {
             val ratio = ((mgDl - minVal) / (maxVal - minVal)).coerceIn(0f, 1f)
@@ -164,7 +167,7 @@ object WidgetRenderer {
             return padLeft + chartW * ratio
         }
 
-        // Target zone band
+        // Target zone band (clamped into widget 50..200 scale)
         val yHigh = yFor(thresholds.highMgDl.toFloat())
         val yLow = yFor(thresholds.lowMgDl.toFloat())
         val bandPaint = Paint().apply {
@@ -173,7 +176,7 @@ object WidgetRenderer {
         }
         canvas.drawRect(padLeft, yHigh, padLeft + chartW, yLow, bandPaint)
 
-        // Subtle 3-hour vertical grid lines + bottom X-axis + HH:mm time labels
+        // Subtle vertical grid lines + bottom X-axis + adaptive HH:mm time labels
         val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0x2994A3B8
             style = Paint.Style.STROKE
@@ -189,9 +192,10 @@ object WidgetRenderer {
             textSize = 18f
             textAlign = Paint.Align.CENTER
         }
+        canvas.drawLine(padLeft, padTop, padLeft, axisBottomY, axisPaint)
         canvas.drawLine(padLeft, axisBottomY, padLeft + chartW, axisBottomY, axisPaint)
 
-        val ticks = ChartTimeScale.computeThreeHourTicks(startMs, nowMs)
+        val ticks = ChartTimeScale.computeTicksForRangeHours(startMs, nowMs, safeHours)
         var lastLabelX = Float.NEGATIVE_INFINITY
         for (tickMs in ticks) {
             val x = xFor(tickMs)
@@ -203,7 +207,41 @@ object WidgetRenderer {
             }
         }
 
-        // Dashed threshold lines
+        // Y-axis reference ticks & labels (50, 100, 150, 200 mg/dL); 100 line is prominently dashed
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF94A3B8.toInt()
+            textSize = 17f
+            textAlign = Paint.Align.RIGHT
+        }
+        val yFontOffset = (labelPaint.descent() - labelPaint.ascent()) / 2f - labelPaint.descent()
+        val yGridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+        }
+        val ref100DashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xCCE2E8F0.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+            pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
+        }
+        for (tickMgDl in ChartTimeScale.WIDGET_Y_AXIS_TICKS_MG_DL) {
+            val ty = yFor(tickMgDl.toFloat())
+            if (tickMgDl == ChartTimeScale.WIDGET_REFERENCE_LINE_MG_DL.toInt()) {
+                canvas.drawLine(padLeft - 4f, ty, padLeft + chartW, ty, ref100DashPaint)
+                labelPaint.color = 0xFFE2E8F0.toInt()
+            } else {
+                yGridPaint.color = when (tickMgDl) {
+                    200 -> 0x45F59E0B
+                    50 -> 0x40EF4444
+                    else -> 0x3394A3B8
+                }
+                canvas.drawLine(padLeft - 4f, ty, padLeft + chartW, ty, yGridPaint)
+                labelPaint.color = 0xFF94A3B8.toInt()
+            }
+            canvas.drawText(unit.formatValue(tickMgDl), padLeft - 8f, ty + yFontOffset, labelPaint)
+        }
+
+        // Dashed alarm threshold lines
         val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 2f
@@ -214,22 +252,13 @@ object WidgetRenderer {
         dashPaint.color = 0x80EF4444.toInt()
         canvas.drawLine(padLeft, yLow, padLeft + chartW, yLow, dashPaint)
 
-        // Y-axis threshold labels
-        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF94A3B8.toInt()
-            textSize = 19f
-            textAlign = Paint.Align.RIGHT
-        }
-        canvas.drawText(unit.formatValue(thresholds.highMgDl), padLeft - 8f, yHigh + 7f, labelPaint)
-        canvas.drawText(unit.formatValue(thresholds.lowMgDl), padLeft - 8f, yLow + 7f, labelPaint)
-
         if (recent.isEmpty()) {
             val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFF64748B.toInt()
                 textSize = 22f
                 textAlign = Paint.Align.CENTER
             }
-            canvas.drawText("Noch keine Verlaufsdaten (24h)", padLeft + chartW / 2f, padTop + chartH / 2f + 8f, emptyPaint)
+            canvas.drawText("Noch keine Verlaufsdaten (${safeHours}h)", padLeft + chartW / 2f, padTop + chartH / 2f + 8f, emptyPaint)
             return bitmap
         }
 
