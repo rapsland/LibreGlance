@@ -49,6 +49,7 @@ data class GlucoseAnalysisStats(
     val count: Int,
     val averageMgDl: Double,
     val stdDevMgDl: Double,
+    val cvPercent: Double,
     val gmiPercent: Double,
     val minMgDl: Int,
     val maxMgDl: Int,
@@ -59,6 +60,16 @@ data class GlucoseAnalysisStats(
     val veryHighPct: Double,
     val firstTimestampMs: Long,
     val lastTimestampMs: Long
+)
+
+data class AgpBucket(
+    val minuteOfDay: Int,
+    val count: Int,
+    val p5: Float,
+    val p25: Float,
+    val p50: Float,
+    val p75: Float,
+    val p95: Float
 )
 
 data class TimeOfDayBlockStats(
@@ -142,6 +153,7 @@ object GlucoseLogAnalytics {
         val windowEndMs = when (event.template.category) {
             CareEventCategory.SLEEP -> event.endTimestampMs.coerceAtLeast(event.timestampMs + 60 * 60_000L)
             CareEventCategory.ACTIVITY -> maxOf(event.endTimestampMs, event.timestampMs + 90 * 60_000L)
+            CareEventCategory.INSULIN -> event.timestampMs + 180 * 60_000L
             else -> event.timestampMs + 120 * 60_000L
         }
         val afterCandidates = sortedEntries.filter {
@@ -152,7 +164,7 @@ object GlucoseLogAnalytics {
         val targetEntry = when (event.template.category) {
             CareEventCategory.MEAL, CareEventCategory.DRINK ->
                 afterCandidates.maxByOrNull { it.mgDl } ?: afterCandidates.last()
-            CareEventCategory.ACTIVITY ->
+            CareEventCategory.ACTIVITY, CareEventCategory.INSULIN ->
                 afterCandidates.minByOrNull { it.mgDl } ?: afterCandidates.last()
             CareEventCategory.SLEEP ->
                 afterCandidates.last()
@@ -201,6 +213,7 @@ object GlucoseLogAnalytics {
             sqDiff += (e.mgDl - mean).pow(2)
         }
         val sd = sqrt(sqDiff / n.toDouble())
+        val cv = if (mean > 0.0) (sd / mean) * 100.0 else 0.0
         // Glucose Management Indicator (GMI) formula (Bergenstal et al.)
         val gmi = 3.31 + 0.02392 * mean
 
@@ -208,6 +221,7 @@ object GlucoseLogAnalytics {
             count = n,
             averageMgDl = mean,
             stdDevMgDl = sd,
+            cvPercent = cv,
             gmiPercent = gmi,
             minMgDl = minVal,
             maxMgDl = maxVal,
@@ -219,6 +233,58 @@ object GlucoseLogAnalytics {
             firstTimestampMs = firstTs,
             lastTimestampMs = lastTs
         )
+    }
+
+    /**
+     * Computes Ambulatory Glucose Profile (AGP) percentile curves across a 24h day
+     * in `bucketMinutes` increments (default 30 min = 48 slots across 00:00..24:00).
+     */
+    fun computeAgpProfile(
+        entries: List<GlucoseLogEntry>,
+        bucketMinutes: Int = 30,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): List<AgpBucket> {
+        if (entries.isEmpty()) return emptyList()
+        val stepMin = bucketMinutes.coerceIn(15, 120)
+        val slotCount = (24 * 60) / stepMin
+        val slots = Array(slotCount) { ArrayList<Int>() }
+        val cal = Calendar.getInstance(timeZone)
+
+        for (e in entries) {
+            cal.timeInMillis = e.timestampMs
+            val minOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+            val idx = (minOfDay / stepMin).coerceIn(0, slotCount - 1)
+            slots[idx].add(e.mgDl)
+        }
+
+        val out = ArrayList<AgpBucket>(slotCount)
+        for (idx in 0 until slotCount) {
+            val vals = slots[idx]
+            if (vals.isEmpty()) continue
+            vals.sort()
+            out.add(
+                AgpBucket(
+                    minuteOfDay = idx * stepMin + stepMin / 2,
+                    count = vals.size,
+                    p5 = percentile(vals, 0.05f),
+                    p25 = percentile(vals, 0.25f),
+                    p50 = percentile(vals, 0.50f),
+                    p75 = percentile(vals, 0.75f),
+                    p95 = percentile(vals, 0.95f)
+                )
+            )
+        }
+        return out
+    }
+
+    private fun percentile(sortedValues: List<Int>, q: Float): Float {
+        if (sortedValues.isEmpty()) return 0f
+        if (sortedValues.size == 1) return sortedValues[0].toFloat()
+        val pos = q.coerceIn(0f, 1f) * (sortedValues.size - 1)
+        val lo = pos.toInt()
+        val hi = (lo + 1).coerceAtMost(sortedValues.lastIndex)
+        val frac = pos - lo
+        return sortedValues[lo] + (sortedValues[hi] - sortedValues[lo]) * frac
     }
 
     fun formatCsv(entries: List<GlucoseLogEntry>, unit: GlucoseUnit = GlucoseUnit.MG_DL): String {
@@ -365,46 +431,56 @@ object GlucoseLogAnalytics {
 }
 
 /**
- * Persistent append/merge log manager storing all Libre 3 glucose readings
- * in `<filesDir>/glucose_log.csv` and generating CSV & PDF reports on demand.
+ * SQLite-backed glucose & diary log manager with automatic one-time migration
+ * from legacy `<filesDir>/glucose_log.csv` & `events_log.csv`, plus CSV/PDF report generation.
  */
 class GlucoseLogManager(context: Context) {
     private val appContext = context.applicationContext
-    val logFile: File = File(appContext.filesDir, LOG_FILE_NAME)
-    val eventsFile: File = File(appContext.filesDir, EVENTS_FILE_NAME)
+    private val legacyLogFile: File = File(appContext.filesDir, LOG_FILE_NAME)
+    private val legacyEventsFile: File = File(appContext.filesDir, EVENTS_FILE_NAME)
     private val exportDir: File = File(appContext.cacheDir, "exports").apply { mkdirs() }
+    private val db = GlucoseLogDatabase(appContext)
 
-    private val entriesMap = LinkedHashMap<String, GlucoseLogEntry>()
-    private val eventsMap = LinkedHashMap<String, CareEvent>()
-    private var loaded = false
+    @Volatile
+    private var migrated = false
 
     @Synchronized
-    private fun ensureLoaded() {
-        if (loaded) return
-        loaded = true
-        if (logFile.exists()) {
+    private fun ensureMigrated() {
+        if (migrated) return
+        migrated = true
+
+        if (legacyLogFile.exists()) {
             try {
-                logFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                val legacyEntries = ArrayList<GlucoseLogEntry>()
+                legacyLogFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
                     lines.forEach { line ->
-                        val entry = GlucoseLogAnalytics.parseCsvLine(line)
-                        if (entry != null) {
-                            entriesMap[entry.key()] = entry
-                        }
+                        GlucoseLogAnalytics.parseCsvLine(line)?.let { legacyEntries.add(it) }
                     }
                 }
+                if (legacyEntries.isNotEmpty()) {
+                    db.upsertEntries(legacyEntries)
+                }
+                val backupFile = File(appContext.filesDir, "$LOG_FILE_NAME.migrated")
+                if (backupFile.exists()) backupFile.delete()
+                legacyLogFile.renameTo(backupFile)
             } catch (_: Exception) {
             }
         }
-        if (eventsFile.exists()) {
+
+        if (legacyEventsFile.exists()) {
             try {
-                eventsFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                val legacyEvents = ArrayList<CareEvent>()
+                legacyEventsFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
                     lines.forEach { line ->
-                        val ev = GlucoseLogAnalytics.parseEventCsvLine(line)
-                        if (ev != null) {
-                            eventsMap[ev.id] = ev
-                        }
+                        GlucoseLogAnalytics.parseEventCsvLine(line)?.let { legacyEvents.add(it) }
                     }
                 }
+                if (legacyEvents.isNotEmpty()) {
+                    db.upsertEvents(legacyEvents)
+                }
+                val backupEvents = File(appContext.filesDir, "$EVENTS_FILE_NAME.migrated")
+                if (backupEvents.exists()) backupEvents.delete()
+                legacyEventsFile.renameTo(backupEvents)
             } catch (_: Exception) {
             }
         }
@@ -416,54 +492,52 @@ class GlucoseLogManager(context: Context) {
         reading: GlucoseReading?,
         graphPoints: List<GlucosePoint>
     ): Int {
-        ensureLoaded()
-        var changed = 0
+        ensureMigrated()
         val patName = patient.displayName.ifBlank { patient.id.ifBlank { "Sensor" } }
+        val batch = ArrayList<GlucoseLogEntry>(graphPoints.size + 1)
 
         for (pt in graphPoints) {
-            val candidate = GlucoseLogEntry(
-                timestampMs = pt.timestampMs,
-                patientId = patient.id,
-                patientName = patName,
-                mgDl = pt.mgDl,
-                trendCode = TrendArrow.UNKNOWN.code,
-                deltaMgDl = null,
-                sensorSerial = reading?.sensorSerial.orEmpty()
+            batch.add(
+                GlucoseLogEntry(
+                    timestampMs = pt.timestampMs,
+                    patientId = patient.id,
+                    patientName = patName,
+                    mgDl = pt.mgDl,
+                    trendCode = TrendArrow.UNKNOWN.code,
+                    deltaMgDl = null,
+                    sensorSerial = reading?.sensorSerial.orEmpty()
+                )
             )
-            val existing = entriesMap[candidate.key()]
-            if (existing == null) {
-                entriesMap[candidate.key()] = candidate
-                changed++
-            } else if (existing.patientName != patName && patName.isNotBlank()) {
-                entriesMap[candidate.key()] = existing.copy(patientName = patName)
-                changed++
-            }
         }
 
         if (reading != null) {
-            val readingEntry = GlucoseLogEntry(
-                timestampMs = reading.timestampMs,
-                patientId = patient.id,
-                patientName = patName,
-                mgDl = reading.mgDl,
-                trendCode = reading.trend.code,
-                deltaMgDl = reading.deltaMgDl,
-                sensorSerial = reading.sensorSerial
+            batch.add(
+                GlucoseLogEntry(
+                    timestampMs = reading.timestampMs,
+                    patientId = patient.id,
+                    patientName = patName,
+                    mgDl = reading.mgDl,
+                    trendCode = reading.trend.code,
+                    deltaMgDl = reading.deltaMgDl,
+                    sensorSerial = reading.sensorSerial
+                )
             )
-            val existing = entriesMap[readingEntry.key()]
-            if (existing == null ||
-                (existing.trendCode == TrendArrow.UNKNOWN.code && readingEntry.trendCode != TrendArrow.UNKNOWN.code) ||
-                (existing.deltaMgDl == null && readingEntry.deltaMgDl != null)
-            ) {
-                entriesMap[readingEntry.key()] = readingEntry
-                changed++
-            }
         }
 
-        if (changed > 0) {
-            flushToDisk()
+        return db.upsertEntries(batch)
+    }
+
+    @Synchronized
+    fun importEntriesAndEvents(
+        entries: List<GlucoseLogEntry>,
+        events: List<CareEvent>
+    ): Pair<Int, Int> {
+        ensureMigrated()
+        val importedEntries = if (entries.isNotEmpty()) db.upsertEntries(entries) else 0
+        if (events.isNotEmpty()) {
+            db.upsertEvents(events)
         }
-        return changed
+        return importedEntries to events.size
     }
 
     @Synchronized
@@ -472,37 +546,27 @@ class GlucoseLogManager(context: Context) {
         sinceMs: Long? = null,
         untilMs: Long? = null
     ): List<GlucoseLogEntry> {
-        ensureLoaded()
-        return entriesMap.values.filter { e ->
-            (patientId.isNullOrBlank() || e.patientId == patientId) &&
-                (sinceMs == null || e.timestampMs >= sinceMs) &&
-                (untilMs == null || e.timestampMs <= untilMs)
-        }.sortedBy { it.timestampMs }
+        ensureMigrated()
+        return db.getEntries(patientId, sinceMs, untilMs)
     }
 
     @Synchronized
     fun upsertCareEvent(event: CareEvent) {
-        ensureLoaded()
-        eventsMap[event.id] = event
-        flushEventsToDisk()
+        ensureMigrated()
+        db.upsertEvents(listOf(event))
     }
 
     @Synchronized
     fun upsertCareEvents(events: List<CareEvent>) {
         if (events.isEmpty()) return
-        ensureLoaded()
-        for (ev in events) {
-            eventsMap[ev.id] = ev
-        }
-        flushEventsToDisk()
+        ensureMigrated()
+        db.upsertEvents(events)
     }
 
     @Synchronized
     fun deleteCareEvent(eventId: String) {
-        ensureLoaded()
-        if (eventsMap.remove(eventId) != null) {
-            flushEventsToDisk()
-        }
+        ensureMigrated()
+        db.deleteEvent(eventId)
     }
 
     @Synchronized
@@ -511,58 +575,26 @@ class GlucoseLogManager(context: Context) {
         sinceMs: Long? = null,
         untilMs: Long? = null
     ): List<CareEvent> {
-        ensureLoaded()
-        return eventsMap.values.filter { ev ->
-            (patientId.isNullOrBlank() || ev.patientId == patientId) &&
-                (sinceMs == null || ev.endTimestampMs >= sinceMs) &&
-                (untilMs == null || ev.timestampMs <= untilMs)
-        }.sortedBy { it.timestampMs }
+        ensureMigrated()
+        return db.getEvents(patientId, sinceMs, untilMs)
     }
 
     @Synchronized
     fun totalEventCount(): Int {
-        ensureLoaded()
-        return eventsMap.size
-    }
-
-    @Synchronized
-    private fun flushEventsToDisk() {
-        try {
-            val csv = GlucoseLogAnalytics.formatEventsCsv(eventsMap.values.toList())
-            val tmp = File(appContext.filesDir, "$EVENTS_FILE_NAME.tmp")
-            tmp.writeText(csv, Charsets.UTF_8)
-            if (!tmp.renameTo(eventsFile)) {
-                eventsFile.writeText(csv, Charsets.UTF_8)
-                tmp.delete()
-            }
-        } catch (_: Exception) {
-        }
+        ensureMigrated()
+        return db.countEvents()
     }
 
     @Synchronized
     fun totalEntryCount(): Int {
-        ensureLoaded()
-        return entriesMap.size
+        ensureMigrated()
+        return db.countEntries()
     }
 
     @Synchronized
     fun logFileSizeBytes(): Long {
-        return if (logFile.exists()) logFile.length() else 0L
-    }
-
-    @Synchronized
-    private fun flushToDisk() {
-        try {
-            val sorted = entriesMap.values.sortedBy { it.timestampMs }
-            val csv = GlucoseLogAnalytics.formatCsv(sorted)
-            val tmp = File(appContext.filesDir, "$LOG_FILE_NAME.tmp")
-            tmp.writeText(csv, Charsets.UTF_8)
-            if (!tmp.renameTo(logFile)) {
-                logFile.writeText(csv, Charsets.UTF_8)
-                tmp.delete()
-            }
-        } catch (_: Exception) {
-        }
+        ensureMigrated()
+        return db.dbFileSizeBytes()
     }
 
     fun writeCsvToStream(
@@ -723,7 +755,7 @@ class GlucoseLogManager(context: Context) {
                 String.format(Locale.US, "%.1f mmol/L", stats.stdDevMgDl / 18.0182)
             }
             canvas.drawText(
-                "Durchschnitt: $avgFormatted ${unit.label}   ·   GMI (gesch. HbA1c): ${String.format(Locale.US, "%.1f", stats.gmiPercent)}%   ·   SD: $sdFormatted",
+                "Ø: $avgFormatted ${unit.label}  ·  GMI: ${String.format(Locale.US, "%.1f", stats.gmiPercent)}%  ·  SD: $sdFormatted  ·  CV: ${String.format(Locale.US, "%.1f", stats.cvPercent)}%",
                 margin + 10f,
                 boxTop + 18f,
                 boldBodyPaint
@@ -748,20 +780,37 @@ class GlucoseLogManager(context: Context) {
             canvas.drawText("Verlaufskurve", margin, y, sectionPaint)
             y += 8f
             val chartTop = y
-            val chartHeight = 140f
+            val chartHeight = 132f
             drawPdfChart(canvas, sortedAsc, thresholds, unit, margin, chartTop, contentWidth, chartHeight)
-            y = chartTop + chartHeight + 18f
+            y = chartTop + chartHeight + 16f
         }
 
-        // Optional Diary Summary (Meals, Drinks, Activities, Sleep)
-        if (events.isNotEmpty()) {
-            canvas.drawText("Tagebuch: Mahlzeiten, Getränke, Aktivitäten & Schlaf (${events.size})", margin, y, sectionPaint)
+        // Vector AGP (00-24h) Chart when multi-day data (>= 24h & >= 8 slots) exists
+        val agpBuckets = if (stats != null && (stats.lastTimestampMs - stats.firstTimestampMs) >= 24L * 3_600_000L) {
+            GlucoseLogAnalytics.computeAgpProfile(sortedAsc)
+        } else {
+            emptyList()
+        }
+        if (agpBuckets.size >= 8) {
+            canvas.drawText("AGP-Tagesprofil (00–24 Uhr · Median, 25–75% & 5–95%)", margin, y, sectionPaint)
+            y += 8f
+            val agpTop = y
+            val agpHeight = 120f
+            drawPdfAgpChart(canvas, agpBuckets, thresholds, unit, margin, agpTop, contentWidth, agpHeight)
+            y = agpTop + agpHeight + 16f
+        }
+
+        // Optional Diary Summary (Meals, Drinks, Insulin, Activities, Sleep)
+        if (events.isNotEmpty() && y + 40f < pageHeight - 55f) {
+            canvas.drawText("Tagebuch: Mahlzeiten, Insulin, Aktivität & Schlaf (${events.size})", margin, y, sectionPaint)
             y += 10f
-            for (ev in events.sortedByDescending { it.timestampMs }.take(12)) {
-                if (y + 14f > pageHeight - 55f) break
+            for (ev in events.sortedByDescending { it.timestampMs }.take(10)) {
+                if (y + 14f > pageHeight - 60f) break
                 val line = "${rowFmt.format(Date(ev.timestampMs))}  ·  ${ev.template.labelDe}  ·  " +
                     listOfNotNull(
-                        ev.amountValue.takeIf { it > 0 }?.let { "$it" },
+                        ev.amountValue.takeIf { it > 0 }?.let { v ->
+                            if (ev.template.category == CareEventCategory.INSULIN) "$v IE" else "$v"
+                        },
                         ev.note.takeIf { it.isNotBlank() },
                         "(${ev.source})"
                     ).joinToString(" · ")
@@ -769,6 +818,20 @@ class GlucoseLogManager(context: Context) {
                 y += 13f
             }
             y += 8f
+        }
+
+        if (y + 50f > pageHeight - 40f) {
+            canvas.drawText(
+                "LibreGlance Analyse-Export · Seite $pageNum",
+                margin,
+                pageHeight - 20f,
+                subtitlePaint
+            )
+            doc.finishPage(page)
+            pageNum++
+            page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+            canvas = page.canvas
+            y = margin + 12f
         }
 
         // Table Header helper
@@ -944,6 +1007,128 @@ class GlucoseLogManager(context: Context) {
         canvas.drawText(fmt.format(Date(startMs)), plotL, top + height - 4f, timePaint)
         timePaint.textAlign = Paint.Align.RIGHT
         canvas.drawText(fmt.format(Date(endMs)), plotR, top + height - 4f, timePaint)
+    }
+
+    private fun drawPdfAgpChart(
+        canvas: Canvas,
+        buckets: List<AgpBucket>,
+        thresholds: AlarmThresholds,
+        unit: GlucoseUnit,
+        left: Float,
+        top: Float,
+        width: Float,
+        height: Float
+    ) {
+        val padL = 34f
+        val padB = 18f
+        val plotL = left + padL
+        val plotR = left + width - 8f
+        val plotW = plotR - plotL
+        val plotT = top + 6f
+        val plotB = top + height - padB
+        val plotH = plotB - plotT
+
+        val bg = Paint().apply {
+            color = Color.rgb(248, 250, 252)
+            style = Paint.Style.FILL
+        }
+        val boxBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(203, 213, 225)
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
+        }
+        canvas.drawRect(left, top, left + width, top + height, bg)
+        canvas.drawRect(left, top, left + width, top + height, boxBorder)
+
+        val minV = kotlin.math.min(50f, buckets.minOf { it.p5 } - 10f)
+        val maxV = kotlin.math.max(250f, buckets.maxOf { it.p95 } + 10f)
+
+        fun yFor(v: Float): Float {
+            val r = ((v - minV) / (maxV - minV)).coerceIn(0f, 1f)
+            return plotT + plotH * (1f - r)
+        }
+
+        fun xForMin(minOfDay: Int): Float {
+            val r = (minOfDay / 1440f).coerceIn(0f, 1f)
+            return plotL + plotW * r
+        }
+
+        val yHigh = yFor(thresholds.highMgDl.toFloat())
+        val yLow = yFor(thresholds.lowMgDl.toFloat())
+        val zonePaint = Paint().apply {
+            color = Color.argb(32, 34, 197, 94)
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(plotL, yHigh, plotR, yLow, zonePaint)
+
+        // 5-95% band
+        val outerPath = Path()
+        buckets.forEachIndexed { idx, b ->
+            val x = xForMin(b.minuteOfDay)
+            val y = yFor(b.p95)
+            if (idx == 0) outerPath.moveTo(x, y) else outerPath.lineTo(x, y)
+        }
+        for (idx in buckets.indices.reversed()) {
+            val b = buckets[idx]
+            outerPath.lineTo(xForMin(b.minuteOfDay), yFor(b.p5))
+        }
+        outerPath.close()
+        canvas.drawPath(outerPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(45, 2, 132, 199)
+            style = Paint.Style.FILL
+        })
+
+        // 25-75% band
+        val innerPath = Path()
+        buckets.forEachIndexed { idx, b ->
+            val x = xForMin(b.minuteOfDay)
+            val y = yFor(b.p75)
+            if (idx == 0) innerPath.moveTo(x, y) else innerPath.lineTo(x, y)
+        }
+        for (idx in buckets.indices.reversed()) {
+            val b = buckets[idx]
+            innerPath.lineTo(xForMin(b.minuteOfDay), yFor(b.p25))
+        }
+        innerPath.close()
+        canvas.drawPath(innerPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(95, 2, 132, 199)
+            style = Paint.Style.FILL
+        })
+
+        // 50% median line
+        val medianPath = Path()
+        buckets.forEachIndexed { idx, b ->
+            val x = xForMin(b.minuteOfDay)
+            val y = yFor(b.p50)
+            if (idx == 0) medianPath.moveTo(x, y) else medianPath.lineTo(x, y)
+        }
+        canvas.drawPath(medianPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(3, 105, 161)
+            style = Paint.Style.STROKE
+            strokeWidth = 2.0f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        })
+
+        val axisText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(100, 116, 139)
+            textSize = 7.5f
+            textAlign = Paint.Align.RIGHT
+        }
+        for (tick in listOf(50, 100, 180, 250)) {
+            val ty = yFor(tick.toFloat())
+            canvas.drawText(unit.formatValue(tick), plotL - 4f, ty + 3f, axisText)
+        }
+
+        val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(100, 116, 139)
+            textSize = 7.5f
+            textAlign = Paint.Align.CENTER
+        }
+        for (h in listOf(0, 6, 12, 18, 24)) {
+            val x = xForMin(h * 60)
+            canvas.drawText(String.format(Locale.US, "%02d:00", h), x, top + height - 4f, timePaint)
+        }
     }
 
     companion object {

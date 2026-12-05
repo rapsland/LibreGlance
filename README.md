@@ -1,4 +1,4 @@
-# LibreGlance – Lightweight FreeStyle Libre 3 Widget & Smartwatch Companion (`v1.9.0`)
+# LibreGlance – Lightweight FreeStyle Libre 3 Widget & Smartwatch Companion (`v1.12.0`)
 
 **LibreGlance** ist eine extrem schlanke Android-Zusatz-App für **FreeStyle Libre 3** (über LibreLinkUp), mit der du deinen aktuellen Blutzuckerwert, Trendpfeil, Delta und 24-Stunden-Verlauf direkt auf dem Android-Startbildschirm, dem Sperrbildschirm, in der Statusleiste sowie auf deiner **Smartwatch** ablesen kannst – **ohne die FreeStyle Libre 3 App öffnen zu müssen**.
 
@@ -6,7 +6,7 @@
 
 ## Hauptfunktionen
 
-- **Minimalistisch & Schnell**: Keine Drittanbieter-HTTP- oder Datenbank-Bibliotheken – nur direkter LibreLinkUp-HTTPS-Client (Protokoll v4.17.0+, automatische Regions-Weiterleitung `de`/`eu`/`eu2`/`us`, `Account-Id` SHA-256 Header, automatisches `minimumVersion`-Self-Healing bei HTTP 403, Status-4-TOU/PP-Bestätigung).
+- **Minimalistisch & Schnell**: Keine Drittanbieter-HTTP- oder Datenbank-Bibliotheken – direkter LibreLinkUp-HTTPS-Client (Protokoll v4.17.0+, automatische Regions-Weiterleitung `de`/`eu`/`eu2`/`us`, `Account-Id` SHA-256 Header, automatisches `minimumVersion`-Self-Healing bei HTTP 403, Status-4-TOU/PP-Bestätigung) und schlanke native **Android-SQLite (WAL)**-Langzeitdatenbank.
 - **Multi-Account & Multi-Personen 24/7-Überwachung**: Unterstützt sowohl **mehrere Personen in einem LibreLinkUp-Konto** als auch **mehrere getrennte LibreLinkUp-Konten gleichzeitig** – alle Personen werden parallel in Widgets, Alarmen und Smartwatch-Benachrichtigungen (mit Personenname) überwacht.
 - **3 Multi-Personen Android-Startbildschirm-Widgets** (je Widget eine eigene Person / ein eigener Sensor wählbar, Name oben in kleiner Schrift):
   - **LibreGlance Riesen-Zahl (Senioren)**: Randlose, frei skalierbare Großschrift nur mit Personenname oben + reinem Zahlenwert ohne Einheit – ideal für optimale Lesbarkeit.
@@ -14,14 +14,15 @@
   - **LibreGlance Verlauf (4×2)**: Personenname, Blutzuckerwert + **Verlaufskurve (einstellbar: 24 / 12 / 6 / 3 / 2 / 1 Std)** mit passender Uhrzeitachse, Y-Achse (`50–200` inkl. gestrichelter **100**-Referenzlinie) und grünem Zielbereichsband.
 - **Analyse-Tab, Tages-Rückspuler, Profile & Tagebuch (CSV / PDF)**:
   - **Individuelle Profile & Analyse-Kriterien pro Person**: Eigene Zielbereiche & Vorlagen (*Standard*, *Senioren*, *Streng/Sport*, *Schwangerschaft*, *Individuell*) + Erstellen eigener Profile.
-  - **Tagebuch & Huawei Smartwatch Sync**: Vorlagen für *Frühstück, Mittagessen, Abendessen, Snack, Getränke (Wasser/Kaffee/Tee)* & *Aktivitäten* + Import von **Bewegungsprofil & Schlafzyklen (Tief/Leicht/REM)** aus **Huawei Health** via Android Health Connect – direkt auf der Kurve sichtbar inkl. 2h-Blutzucker-Reaktion.
-  - **Tag-für-Tag Rückspulen**: Beliebige vergangene Tage per Slider & Schnellwahl zurückspulen + 4-Phasen-Tagesmuster & CSV-/PDF-Arztbericht.
+  - **Tagebuch (inkl. Insulin) & Huawei Smartwatch Sync**: Vorlagen für *Frühstück, Mittagessen, Abendessen, Snack*, *Getränke (Wasser/Kaffee/Tee)*, *Bolus-/Basal-Insulin (IE)* & *Aktivitäten* + Import von **Bewegungsprofil & Schlafzyklen (Tief/Leicht/REM)** aus **Huawei Health** via Android Health Connect – direkt auf der Kurve sichtbar inkl. Blutzucker-Reaktion.
+  - **AGP-Tagesprofil, %CV & Tag-für-Tag Rückspulen**: Beliebige vergangene Tage per Slider & Schnellwahl zurückspulen, **AGP (00–24 Uhr)** mit Perzentilbändern, **%CV (≤ 36%)**, 4-Phasen-Tagesmuster, CSV-/PDF-Arztbericht sowie portables JSON-Backup & Restore.
+  - **xDrip+ / GlucoDataHandler Broadcast (optional)**: Leitet neue Messwerte lokal via Android-Intent (`BgEstimate`) an Drittanbieter-Watchfaces & Apps weiter.
 - **Statusleisten- & Sperrbildschirm-Livewert**: Zeigt den aktuellen Blutzuckerwert direkt als Zahl oben in der Android-Statusleiste (`IMPORTANCE_LOW`, `setOngoing(true)`, `setLocalOnly(true)` → weckt die Smartwatch nicht im Minutentakt).
 - **Smartwatch-Alarme & Push-Benachrichtigungen**:
   - **Seniorenfreundliche Anzeige**: Zeigt **Wert + Trend (`Stabil →`, `Steigend ↗`, `Fallend ↘`) + `NIEDRIG` / `HOCH`** ohne Einheit (`mg/dL`/`mmol/L`) in 3 wählbaren Zahlen-Stilen (`1️⃣2️⃣8️⃣`, `１２８`, `128`).
   - **~10 Sekunden Watch-Vibration**: Sendet alle **2,5 Sek.** einen frischen Alarm-Impuls über die Smartwatch-Begleitapp an die Uhr (Standard: `10 Sek.` = 4 Impulse für Niedrig & Hoch, frei einstellbar `2–25 Sek.`), wobei jeweils nur 1 saubere Karte auf der Uhr bleibt.
   - **Handy-Alarm optional**: Standardmäßig vibriert/klingelt nur die Smartwatch; bei Bedarf lässt sich **„Zusätzlich am Handy vibrieren & klingeln“** (Standard: Niedrig 5s Alarmton, Hoch 0s / kein Ton) im Tab *Alarme & Uhr* zuschalten.
-  - **Automatischer Watch-Versand & Hoch-/Niedrig-Alarme**: Frei kombinierbar – Glukose automatisch alle **5 / 10 / 15 / 30 Min.** an die Smartwatch senden **und/oder** getrennt **Zu-niedrig-** und **Zu-hoch-Alarme** aktivieren.
+  - **Automatischer Watch-Versand, Nachtmodus & Hoch-/Niedrig-Alarme**: Frei kombinierbar – Glukose automatisch alle **5 / 10 / 15 / 30 Min.** an die Smartwatch senden **und/oder** getrennt **Zu-niedrig-** und **Zu-hoch-Alarme** aktivieren. Im optionalen **Nachtmodus (22:00–06:00)** werden nachts nur noch kritische **Sehr-niedrig- / Sehr-hoch-Alarme** an die Smartwatch gesendet.
   - **Getrennte Test-Buttons**: **„Test Niedrig“**, **„Test Hoch“** und **„Aktuellen Wert an Watch senden“** direkt in der App.
 - **24/7 Doze-/Tiefschlaf-Schutz**: Hybrid-Scheduler (`ForegroundService` mit `specialUse` + `AlarmManager` `ELAPSED_REALTIME_WAKEUP` + kurzes `PARTIAL_WAKE_LOCK` + automatischer Netzwerk-Recovery-Sync + Boot-Autostart).
 - **Sicher & Privat**: Zugangsdaten & Token werden ausschließlich lokal auf dem Gerät mit **Android Keystore AES-256-GCM** verschlüsselt (`allowBackup=false`, `usesCleartextTraffic=false`).
@@ -53,7 +54,7 @@
 
 ## Build, Tests & Versionierung
 
-Die App-Version wird zentral über [version.properties](version.properties) verwaltet (aktuell `1.9.0`, siehe [CHANGELOG.md](CHANGELOG.md)).
+Die App-Version wird zentral über [version.properties](version.properties) verwaltet (aktuell `1.10.0`, siehe [CHANGELOG.md](CHANGELOG.md)).
 
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Microsoft\jdk-17.0.21.21-hotspot"

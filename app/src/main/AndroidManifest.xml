@@ -30,6 +30,7 @@
         <package android:name="com.freestylelibre3.app.de" />
         <package android:name="com.freestylelibre3.app.eu" />
         <package android:name="com.freestylelibre3.app.us" />
+        <package android:name="de.rapsland.huaweiwatch" />
     </queries>
 
     <application
@@ -94,6 +95,15 @@
             android:name=".service.SyncAlarmReceiver"
             android:enabled="true"
             android:exported="false" />
+
+        <receiver
+            android:name=".service.WatchHubSyncReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.libreglance.app.ACTION_WATCH_HUB_REQUEST" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".widget.CompactGlucoseWidget"

@@ -4,10 +4,14 @@ import com.libreglance.app.model.AlarmThresholds
 import com.libreglance.app.model.AlarmType
 import com.libreglance.app.model.GlucoseReading
 import com.libreglance.app.model.TrendArrow
+import java.util.Calendar
+import java.util.TimeZone
 
 /**
  * Pure Kotlin alarm evaluation engine for FreeStyle Libre 3 readings.
- * Supports escalation (e.g. LOW -> VERY_LOW bypasses cooldown) and snooze.
+ * Supports escalation (e.g. LOW -> VERY_LOW bypasses cooldown), snooze,
+ * and Night Mode (22:00-06:00: suppresses normal watch pushes and non-critical alerts,
+ * allowing only VERY_LOW and VERY_HIGH).
  */
 object AlarmEvaluator {
 
@@ -16,6 +20,28 @@ object AlarmEvaluator {
         val shouldNotify: Boolean,
         val reason: String
     )
+
+    fun isNightModeActive(
+        thresholds: AlarmThresholds,
+        nowMs: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Boolean {
+        if (!thresholds.nightModeEnabled) return false
+        val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMs }
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val start = thresholds.nightModeStartHour.coerceIn(0, 23)
+        val end = thresholds.nightModeEndHour.coerceIn(0, 23)
+        if (start == end) return true
+        return if (start > end) {
+            hour >= start || hour < end
+        } else {
+            hour in start until end
+        }
+    }
+
+    fun isUrgentNightAlarm(type: AlarmType): Boolean {
+        return type == AlarmType.VERY_LOW || type == AlarmType.VERY_HIGH
+    }
 
     fun classify(
         reading: GlucoseReading?,
@@ -44,10 +70,12 @@ object AlarmEvaluator {
         reading: GlucoseReading?,
         thresholds: AlarmThresholds,
         lastPushMs: Long,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
     ): Boolean {
         val periodicMin = thresholds.periodicWatchPushMinutes
         if (periodicMin <= 0 || !thresholds.watchForwardingEnabled || reading == null) return false
+        if (isNightModeActive(thresholds, nowMs, timeZone)) return false
         if (lastPushMs <= 0L) return true
         // Small 15s jitter tolerance so 5/10/15/30 min schedules don't slip by a full poll cycle
         val intervalMs = (periodicMin * 60_000L - 15_000L).coerceAtLeast(30_000L)
@@ -60,11 +88,17 @@ object AlarmEvaluator {
         lastAlarmType: AlarmType,
         lastAlarmTimeMs: Long,
         snoozeUntilMs: Long,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
     ): AlarmDecision {
         val current = classify(reading, thresholds, nowMs)
         if (current == AlarmType.NONE) {
             return AlarmDecision(AlarmType.NONE, false, "Im Zielbereich")
+        }
+
+        // In Night Mode (22:00-06:00), only critical VERY_LOW / VERY_HIGH alarms are sent
+        if (isNightModeActive(thresholds, nowMs, timeZone) && !isUrgentNightAlarm(current)) {
+            return AlarmDecision(current, false, "Nachtmodus aktiv (nur Sehr niedrig / Sehr hoch)")
         }
 
         // Respect user snooze, except urgent VERY_LOW always breaks through if snooze isn't explicitly for it

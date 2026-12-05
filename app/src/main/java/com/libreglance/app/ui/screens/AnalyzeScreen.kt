@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.libreglance.app.data.AgpBucket
 import com.libreglance.app.data.GlucoseLogAnalytics
 import com.libreglance.app.data.GlucoseLogEntry
 import com.libreglance.app.data.GlucoseLogManager
@@ -183,6 +184,14 @@ fun AnalyzeScreen(
 
     val stats = remember(entries, personThresholds) {
         GlucoseLogAnalytics.computeStats(entries, personThresholds)
+    }
+    val agpBuckets = remember(entries, selectedRange) {
+        val st = stats
+        if (st != null && (st.lastTimestampMs - st.firstTimestampMs) >= 24L * 3_600_000L) {
+            GlucoseLogAnalytics.computeAgpProfile(entries)
+        } else {
+            emptyList()
+        }
     }
     val timeBlocks = remember(entries, personThresholds) {
         GlucoseLogAnalytics.computeTimeOfDayBlocks(entries, personThresholds)
@@ -363,7 +372,7 @@ fun AnalyzeScreen(
                     }
 
                     Text(
-                        text = "Log-Datei: $totalLogCount Messwerte (${logSizeKb} KB) · Auswahl: ${entries.size} Werte, ${events.size} Tagebuch-Einträge",
+                        text = "Datenbank (SQLite): $totalLogCount Messwerte (${logSizeKb} KB) · Auswahl: ${entries.size} Werte, ${events.size} Tagebuch-Einträge",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted
                     )
@@ -407,6 +416,41 @@ fun AnalyzeScreen(
                             unit = unit,
                             fixedStartMs = if (selectedRange == AnalyzeRange.DAY_REWIND) activeDayStartMs else null,
                             fixedEndMs = if (selectedRange == AnalyzeRange.DAY_REWIND) activeDayEndMs else null
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2b. Compact AGP (00–24h) Profile when multi-day data is available
+        if (agpBuckets.size >= 8) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = SurfaceCard)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "AGP-Tagesprofil (00–24 Uhr)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AccentCyan
+                        )
+                        Text(
+                            text = "Median (Linie), 25–75% Bereich (dunkel) und 5–95% Streuung (hell) über den Tagesverlauf.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
+                        AgpProfileChart(
+                            buckets = agpBuckets,
+                            thresholds = personThresholds,
+                            unit = unit
                         )
                     }
                 }
@@ -507,6 +551,8 @@ fun AnalyzeScreen(
                             "±${String.format(Locale.US, "%.1f", stats.stdDevMgDl / 18.0182)}"
                         }
                         val tirMet = stats.inRangePct.roundToInt() >= activeProfile.targetTirPercent
+                        val cvPct = stats.cvPercent.roundToInt()
+                        val cvOk = stats.cvPercent <= 36.0
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -514,7 +560,7 @@ fun AnalyzeScreen(
                             StatBlock(
                                 label = "Durchschnitt",
                                 value = "$avgStr ${unit.label}",
-                                sub = "SD $sdStr",
+                                sub = "SD $sdStr · CV ${cvPct}%${if (cvOk) " ✓" else ""}",
                                 color = AccentCyan,
                                 modifier = Modifier.weight(1f)
                             )
@@ -667,6 +713,7 @@ fun AnalyzeScreen(
                                 val deltaText = unit.formatDelta(impact.deltaMgDl)
                                 val reactionLabel = when (ev.template.category) {
                                     CareEventCategory.MEAL, CareEventCategory.DRINK -> "2h-Spitze"
+                                    CareEventCategory.INSULIN -> "3h-Wirkung"
                                     CareEventCategory.ACTIVITY -> "Nach Bewegung"
                                     CareEventCategory.SLEEP -> "Aufwach-Wert"
                                 }
@@ -1133,9 +1180,14 @@ private fun FullHistoryChart(
                                 )
                             }
                         }
-                        CareEventCategory.MEAL, CareEventCategory.DRINK -> {
+                        CareEventCategory.MEAL, CareEventCategory.DRINK, CareEventCategory.INSULIN -> {
+                            val markerColor = if (ev.template.category == CareEventCategory.INSULIN) {
+                                Color(0xFFA855F7).copy(alpha = 0.7f)
+                            } else {
+                                GlucoseAmber.copy(alpha = 0.55f)
+                            }
                             drawLine(
-                                color = GlucoseAmber.copy(alpha = 0.55f),
+                                color = markerColor,
                                 start = Offset(x1, padTop + 12.dp.toPx()),
                                 end = Offset(x1, axisBottomY),
                                 strokeWidth = 1.5f,
@@ -1283,6 +1335,142 @@ private fun FullHistoryChart(
                         center = Offset(sx, sy)
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgpProfileChart(
+    buckets: List<AgpBucket>,
+    thresholds: AlarmThresholds,
+    unit: com.libreglance.app.model.GlucoseUnit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(175.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(SurfaceElevated)
+            .padding(horizontal = 8.dp, vertical = 8.dp)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val padLeft = 34.dp.toPx()
+            val padRight = 10.dp.toPx()
+            val padTop = 10.dp.toPx()
+            val padBottom = 18.dp.toPx()
+            val plotLeft = padLeft
+            val plotRight = (size.width - padRight).coerceAtLeast(plotLeft + 40f)
+            val plotW = plotRight - plotLeft
+            val chartH = (size.height - padTop - padBottom).coerceAtLeast(40f)
+            val axisBottomY = padTop + chartH
+
+            val rawMin = buckets.minOfOrNull { it.p5 } ?: 60f
+            val rawMax = buckets.maxOfOrNull { it.p95 } ?: 200f
+            val minVal = min(50f, rawMin - 10f).coerceAtLeast(35f)
+            val maxVal = max(250f, rawMax + 10f).coerceAtMost(400f)
+
+            fun yFor(v: Float): Float {
+                val r = ((v - minVal) / (maxVal - minVal)).coerceIn(0f, 1f)
+                return padTop + chartH * (1f - r)
+            }
+
+            fun xForMin(minOfDay: Int): Float {
+                val r = (minOfDay / 1440f).coerceIn(0f, 1f)
+                return plotLeft + plotW * r
+            }
+
+            val yHigh = yFor(thresholds.highMgDl.toFloat())
+            val yLow = yFor(thresholds.lowMgDl.toFloat())
+            drawRect(
+                color = GlucoseGreen.copy(alpha = 0.12f),
+                topLeft = Offset(plotLeft, yHigh),
+                size = Size(plotW, (yLow - yHigh).coerceAtLeast(1f))
+            )
+
+            // 5-95% band
+            val outerPath = Path()
+            buckets.forEachIndexed { idx, b ->
+                val x = xForMin(b.minuteOfDay)
+                val y = yFor(b.p95)
+                if (idx == 0) outerPath.moveTo(x, y) else outerPath.lineTo(x, y)
+            }
+            for (idx in buckets.indices.reversed()) {
+                val b = buckets[idx]
+                outerPath.lineTo(xForMin(b.minuteOfDay), yFor(b.p5))
+            }
+            outerPath.close()
+            drawPath(outerPath, color = AccentCyan.copy(alpha = 0.16f))
+
+            // 25-75% band
+            val innerPath = Path()
+            buckets.forEachIndexed { idx, b ->
+                val x = xForMin(b.minuteOfDay)
+                val y = yFor(b.p75)
+                if (idx == 0) innerPath.moveTo(x, y) else innerPath.lineTo(x, y)
+            }
+            for (idx in buckets.indices.reversed()) {
+                val b = buckets[idx]
+                innerPath.lineTo(xForMin(b.minuteOfDay), yFor(b.p25))
+            }
+            innerPath.close()
+            drawPath(innerPath, color = AccentCyan.copy(alpha = 0.34f))
+
+            // 50% median line
+            val medianPath = Path()
+            buckets.forEachIndexed { idx, b ->
+                val x = xForMin(b.minuteOfDay)
+                val y = yFor(b.p50)
+                if (idx == 0) medianPath.moveTo(x, y) else medianPath.lineTo(x, y)
+            }
+            drawPath(
+                path = medianPath,
+                color = AccentCyan,
+                style = Stroke(width = 4f, cap = StrokeCap.Round)
+            )
+
+            val yLabelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF94A3B8.toInt()
+                textSize = 9.5.sp.toPx()
+                textAlign = android.graphics.Paint.Align.RIGHT
+            }
+            val yFontOffset = (yLabelPaint.descent() - yLabelPaint.ascent()) / 2f - yLabelPaint.descent()
+            for (tickMgDl in ChartTimeScale.Y_AXIS_TICKS_MG_DL) {
+                val ty = yFor(tickMgDl.toFloat())
+                drawLine(
+                    color = TextMuted.copy(alpha = 0.22f),
+                    start = Offset(plotLeft - 3.dp.toPx(), ty),
+                    end = Offset(plotRight, ty),
+                    strokeWidth = 1.2f
+                )
+                drawContext.canvas.nativeCanvas.drawText(
+                    unit.formatValue(tickMgDl),
+                    plotLeft - 5.dp.toPx(),
+                    ty + yFontOffset,
+                    yLabelPaint
+                )
+            }
+
+            drawLine(
+                color = TextMuted.copy(alpha = 0.3f),
+                start = Offset(plotLeft, axisBottomY),
+                end = Offset(plotRight, axisBottomY),
+                strokeWidth = 1.5f
+            )
+
+            val xLabelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF94A3B8.toInt()
+                textSize = 9.5.sp.toPx()
+                textAlign = android.graphics.Paint.Align.CENTER
+            }
+            for (h in listOf(0, 6, 12, 18, 24)) {
+                val tx = xForMin(h * 60).coerceIn(plotLeft + 12.dp.toPx(), plotRight - 12.dp.toPx())
+                drawContext.canvas.nativeCanvas.drawText(
+                    String.format(Locale.US, "%02d:00", h),
+                    tx,
+                    size.height - 2.dp.toPx(),
+                    xLabelPaint
+                )
             }
         }
     }

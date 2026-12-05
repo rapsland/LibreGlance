@@ -1,7 +1,9 @@
 package com.libreglance.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -27,8 +29,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,7 +54,9 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.libreglance.app.model.AppState
@@ -207,9 +213,11 @@ fun DashboardScreen(
 
                 Spacer(Modifier.height(10.dp))
 
+                // Centered Current Glucose Value + Trend + Unit
                 Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.Bottom
                 ) {
                     Text(
                         text = if (reading != null) unit.formatValue(reading.mgDl) else "---",
@@ -222,6 +230,7 @@ fun DashboardScreen(
                             TextDecoration.None
                         }
                     )
+                    Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.padding(bottom = 10.dp)) {
                         Text(
                             text = reading?.trend?.symbol ?: "",
@@ -237,50 +246,60 @@ fun DashboardScreen(
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     val deltaText = "Delta: ${unit.formatDelta(reading?.deltaMgDl)} ${unit.label}"
                     val trendText = reading?.trend?.labelDe ?: "Warte auf Wert"
-                    Text(text = "$deltaText  ·  $trendText", style = MaterialTheme.typography.bodyMedium)
-                }
-
-                if (reading != null && reading.sensorStartEpochSec > 0L) {
-                    val daysRunning = ((System.currentTimeMillis() / 1000L - reading.sensorStartEpochSec) / 86_400L)
-                        .coerceAtLeast(0L)
-                    val daysLeft = (14L - daysRunning).coerceAtLeast(0L)
-                    Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Sensor-Laufzeit: Tag $daysRunning von 14 (noch ca. $daysLeft Tage)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted
+                        text = "$deltaText  ·  $trendText",
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center
                     )
-                }
 
-                Spacer(Modifier.height(12.dp))
-
-                // Chart time range selector (24h / 12h / 6h / 3h / 1h)
-                val selectedRangeHours = ChartTimeScale.normalizeRangeHours(state.config.chartRangeHours)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    ChartTimeScale.SUPPORTED_RANGE_HOURS.forEach { hours ->
-                        FilterChip(
-                            selected = selectedRangeHours == hours,
-                            onClick = { onSelectChartRangeHours(hours) },
-                            label = { Text("$hours Std") }
+                    if (reading != null && reading.sensorStartEpochSec > 0L) {
+                        val daysRunning = ((System.currentTimeMillis() / 1000L - reading.sensorStartEpochSec) / 86_400L)
+                            .coerceAtLeast(0L)
+                        val daysLeft = (14L - daysRunning).coerceAtLeast(0L)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Sensor-Laufzeit: Tag $daysRunning von 14 (noch ca. $daysLeft Tage)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
 
-                Spacer(Modifier.height(6.dp))
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 12.dp),
+                    thickness = 1.dp,
+                    color = TextMuted.copy(alpha = 0.22f)
+                )
 
-                // Interactive glucose trend chart with finger scrubbing (time & value) + 50..250 Y-axis
+                // Single-row compact chart time range selector (24h / 12h / 6h / 3h / 1h)
+                val selectedRangeHours = ChartTimeScale.normalizeRangeHours(state.config.chartRangeHours)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChartTimeScale.SUPPORTED_RANGE_HOURS.forEach { hours ->
+                        CompactRangePill(
+                            label = "$hours Std",
+                            selected = selectedRangeHours == hours,
+                            onClick = { onSelectChartRangeHours(hours) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                // Interactive glucose trend chart with auto-scaled +/- 20 Y-axis and finger scrubbing
                 GlucoseTrendChart(
                     state = state,
                     events = recentEvents,
@@ -288,7 +307,11 @@ fun DashboardScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 12.dp),
+                    thickness = 1.dp,
+                    color = TextMuted.copy(alpha = 0.22f)
+                )
 
                 FilledTonalButton(
                     onClick = { showAddEventDialog = true },
@@ -391,6 +414,10 @@ fun DashboardScreen(
                     color = TextMuted
                 )
                 if (state.patients.size > 1) {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = TextMuted.copy(alpha = 0.22f)
+                    )
                     Text(
                         text = "Quelle für neues Widget:",
                         style = MaterialTheme.typography.labelMedium,
@@ -415,25 +442,33 @@ fun DashboardScreen(
                         }
                     }
                 }
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = TextMuted.copy(alpha = 0.22f)
+                )
                 Text(
                     text = "Verlauf-Widget Zeitraum (1–24 Std):",
                     style = MaterialTheme.typography.labelMedium,
                     color = AccentCyan
                 )
                 val selectedWidgetRange = ChartTimeScale.normalizeWidgetRangeHours(state.config.widgetChartRangeHours)
-                FlowRow(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     ChartTimeScale.WIDGET_RANGE_HOURS.forEach { hours ->
-                        FilterChip(
+                        CompactRangePill(
+                            label = "${hours}h",
                             selected = selectedWidgetRange == hours,
                             onClick = { onSelectWidgetChartRangeHours(hours) },
-                            label = { Text("$hours Std") }
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = TextMuted.copy(alpha = 0.22f)
+                )
                 Button(
                     onClick = { onPinSeniorWidget(widgetPinPatientId.ifBlank { null }) },
                     modifier = Modifier.fillMaxWidth()
@@ -683,8 +718,8 @@ private fun GlucoseTrendChart(
                 val chartH = (size.height - padTop - padBottom).coerceAtLeast(50f)
                 val axisBottomY = padTop + chartH
 
-                val minVal = min(ChartTimeScale.Y_AXIS_MIN_MG_DL, (points.minOf { it.mgDl }).toFloat() - 5f)
-                val maxVal = max(ChartTimeScale.Y_AXIS_MAX_MG_DL, (points.maxOf { it.mgDl }).toFloat() + 5f)
+                val (minVal, maxVal) = ChartTimeScale.computeAutoYBounds(points, paddingMgDl = 20f)
+                val yTicks = ChartTimeScale.computeAutoYTicks(minVal, maxVal)
 
                 fun yFor(v: Float): Float {
                     val r = ((v - minVal) / (maxVal - minVal)).coerceIn(0f, 1f)
@@ -730,9 +765,14 @@ private fun GlucoseTrendChart(
                                 )
                             }
                         }
-                        CareEventCategory.MEAL, CareEventCategory.DRINK -> {
+                        CareEventCategory.MEAL, CareEventCategory.DRINK, CareEventCategory.INSULIN -> {
+                            val markerColor = if (ev.template.category == CareEventCategory.INSULIN) {
+                                Color(0xFFA855F7).copy(alpha = 0.65f)
+                            } else {
+                                GlucoseAmber.copy(alpha = 0.5f)
+                            }
                             drawLine(
-                                color = GlucoseAmber.copy(alpha = 0.5f),
+                                color = markerColor,
                                 start = Offset(x1, padTop + 11.dp.toPx()),
                                 end = Offset(x1, axisBottomY),
                                 strokeWidth = 1.5f,
@@ -748,14 +788,18 @@ private fun GlucoseTrendChart(
                     }
                 }
 
-                // Target band
-                drawRect(
-                    color = GlucoseGreen.copy(alpha = 0.14f),
-                    topLeft = Offset(plotLeft, yHigh),
-                    size = androidx.compose.ui.geometry.Size(plotW, (yLow - yHigh).coerceAtLeast(1f))
-                )
+                // Target band (only portion overlapping auto-scaled [minVal, maxVal])
+                val bandTop = yHigh.coerceIn(padTop, axisBottomY)
+                val bandBottom = yLow.coerceIn(padTop, axisBottomY)
+                if (bandBottom > bandTop) {
+                    drawRect(
+                        color = GlucoseGreen.copy(alpha = 0.14f),
+                        topLeft = Offset(plotLeft, bandTop),
+                        size = androidx.compose.ui.geometry.Size(plotW, bandBottom - bandTop)
+                    )
+                }
 
-                // Y-axis spine + reference ticks (50, 80, 180, 250 mg/dL)
+                // Y-axis spine + auto-scaled reference ticks
                 drawLine(
                     color = TextMuted.copy(alpha = 0.3f),
                     start = Offset(plotLeft, padTop),
@@ -768,11 +812,11 @@ private fun GlucoseTrendChart(
                     textAlign = android.graphics.Paint.Align.RIGHT
                 }
                 val yFontOffset = (yLabelPaint.descent() - yLabelPaint.ascent()) / 2f - yLabelPaint.descent()
-                for (tickMgDl in ChartTimeScale.Y_AXIS_TICKS_MG_DL) {
+                for (tickMgDl in yTicks) {
                     val ty = yFor(tickMgDl.toFloat())
-                    val gridColor = when (tickMgDl) {
-                        250, 50 -> GlucoseRed.copy(alpha = 0.25f)
-                        180 -> GlucoseAmber.copy(alpha = 0.28f)
+                    val gridColor = when {
+                        tickMgDl >= thresholds.veryHighMgDl || tickMgDl <= thresholds.veryLowMgDl -> GlucoseRed.copy(alpha = 0.25f)
+                        tickMgDl >= thresholds.highMgDl || tickMgDl <= thresholds.lowMgDl -> GlucoseAmber.copy(alpha = 0.28f)
                         else -> TextMuted.copy(alpha = 0.22f)
                     }
                     drawLine(
@@ -826,20 +870,24 @@ private fun GlucoseTrendChart(
                 }
 
                 val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
-                drawLine(
-                    color = GlucoseAmber.copy(alpha = 0.6f),
-                    start = Offset(plotLeft, yHigh),
-                    end = Offset(plotRight, yHigh),
-                    strokeWidth = 2f,
-                    pathEffect = dash
-                )
-                drawLine(
-                    color = GlucoseRed.copy(alpha = 0.6f),
-                    start = Offset(plotLeft, yLow),
-                    end = Offset(plotRight, yLow),
-                    strokeWidth = 2f,
-                    pathEffect = dash
-                )
+                if (thresholds.highMgDl.toFloat() in minVal..maxVal) {
+                    drawLine(
+                        color = GlucoseAmber.copy(alpha = 0.6f),
+                        start = Offset(plotLeft, yHigh),
+                        end = Offset(plotRight, yHigh),
+                        strokeWidth = 2f,
+                        pathEffect = dash
+                    )
+                }
+                if (thresholds.lowMgDl.toFloat() in minVal..maxVal) {
+                    drawLine(
+                        color = GlucoseRed.copy(alpha = 0.6f),
+                        start = Offset(plotLeft, yLow),
+                        end = Offset(plotRight, yLow),
+                        strokeWidth = 2f,
+                        pathEffect = dash
+                    )
+                }
 
                 val path = Path()
                 var prevTs = Long.MIN_VALUE
@@ -903,6 +951,39 @@ private fun GlucoseTrendChart(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CompactRangePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .height(30.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) AccentCyan.copy(alpha = 0.22f) else SurfaceElevated,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) AccentCyan else TextMuted.copy(alpha = 0.3f)
+        )
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) AccentCyan else TextMuted,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip
+            )
         }
     }
 }

@@ -171,6 +171,7 @@ fun QuickAddEventDialog(
                             when (selectedCategory) {
                                 CareEventCategory.MEAL -> "Notiz (z. B. Brot, Obst, Pasta)"
                                 CareEventCategory.DRINK -> "Notiz (z. B. mit Milch, ungesüßt)"
+                                CareEventCategory.INSULIN -> "Notiz (z. B. NovoRapid, Tresiba, Korrektur)"
                                 CareEventCategory.ACTIVITY -> "Notiz (z. B. moderat, intensiv)"
                                 CareEventCategory.SLEEP -> "Notiz (z. B. gut geschlafen)"
                             }

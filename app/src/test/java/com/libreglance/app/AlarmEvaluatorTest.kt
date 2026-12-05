@@ -11,6 +11,7 @@ import com.libreglance.app.model.AppState
 import com.libreglance.app.model.CareEvent
 import com.libreglance.app.model.CareEventTemplate
 import com.libreglance.app.model.ChartTimeScale
+import com.libreglance.app.model.GlucosePoint
 import com.libreglance.app.model.GlucoseReading
 import com.libreglance.app.model.GlucoseUnit
 import com.libreglance.app.model.LibreAccount
@@ -499,5 +500,114 @@ class AlarmEvaluatorTest {
 
         val days = GlucoseLogAnalytics.computeAvailableDayStartsMs(entries, listOf(breakfast), now)
         assertTrue(days.size >= 2)
+    }
+
+    @Test
+    fun autoScalesOverviewYAxisWithPlusMinus20Padding() {
+        val samplePts = listOf(
+            GlucosePoint(now - 60_000L, 95),
+            GlucosePoint(now, 132)
+        )
+        val (minY, maxY) = ChartTimeScale.computeAutoYBounds(samplePts, paddingMgDl = 20f)
+        assertEquals(75f, minY, 0.01f)
+        assertEquals(152f, maxY, 0.01f)
+
+        val ticks = ChartTimeScale.computeAutoYTicks(minY, maxY)
+        assertTrue(ticks.isNotEmpty())
+        assertTrue(ticks.all { it in 75..152 })
+
+        // Clamped at minimum 30 mg/dL on very low readings
+        val (lowMin, lowMax) = ChartTimeScale.computeAutoYBounds(listOf(GlucosePoint(now, 42)), paddingMgDl = 20f)
+        assertEquals(30f, lowMin, 0.01f)
+        assertEquals(62f, lowMax, 0.01f)
+    }
+
+    @Test
+    fun nightModeSuppressesNormalWatchMessagesAndAllowsOnlyVeryLowAndVeryHigh() {
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        fun utcAtHour(h: Int): Long {
+            return java.util.Calendar.getInstance(utc).apply {
+                set(2026, java.util.Calendar.NOVEMBER, 28, h, 30, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        val nightCfg = thresholds.copy(
+            nightModeEnabled = true,
+            nightModeStartHour = 22,
+            nightModeEndHour = 6,
+            periodicWatchPushMinutes = 5,
+            watchForwardingEnabled = true
+        )
+
+        val night23 = utcAtHour(23)
+        val night03 = utcAtHour(3)
+        val day14 = utcAtHour(14)
+
+        assertTrue(AlarmEvaluator.isNightModeActive(nightCfg, night23, utc))
+        assertTrue(AlarmEvaluator.isNightModeActive(nightCfg, night03, utc))
+        assertFalse(AlarmEvaluator.isNightModeActive(nightCfg, day14, utc))
+
+        // Periodic watch push blocked at night, allowed during day
+        val normalReading = GlucoseReading(115, night23, TrendArrow.STABLE)
+        assertFalse(AlarmEvaluator.shouldSendPeriodicWatchPush(normalReading, nightCfg, 0L, night23, utc))
+        assertFalse(AlarmEvaluator.shouldSendPeriodicWatchPush(normalReading, nightCfg, 0L, night03, utc))
+        assertTrue(
+            AlarmEvaluator.shouldSendPeriodicWatchPush(
+                GlucoseReading(115, day14, TrendArrow.STABLE),
+                nightCfg,
+                0L,
+                day14,
+                utc
+            )
+        )
+
+        // Normal LOW / HIGH suppressed at night
+        val lowNight = AlarmEvaluator.evaluate(
+            reading = GlucoseReading(65, night23, TrendArrow.FALLING),
+            thresholds = nightCfg,
+            lastAlarmType = AlarmType.NONE,
+            lastAlarmTimeMs = 0L,
+            snoozeUntilMs = 0L,
+            nowMs = night23,
+            timeZone = utc
+        )
+        assertFalse(lowNight.shouldNotify)
+
+        val highNight = AlarmEvaluator.evaluate(
+            reading = GlucoseReading(210, night03, TrendArrow.RISING),
+            thresholds = nightCfg,
+            lastAlarmType = AlarmType.NONE,
+            lastAlarmTimeMs = 0L,
+            snoozeUntilMs = 0L,
+            nowMs = night03,
+            timeZone = utc
+        )
+        assertFalse(highNight.shouldNotify)
+
+        // Urgent VERY_LOW and VERY_HIGH STILL notify at night!
+        val veryLowNight = AlarmEvaluator.evaluate(
+            reading = GlucoseReading(52, night23, TrendArrow.FALLING_FAST),
+            thresholds = nightCfg,
+            lastAlarmType = AlarmType.NONE,
+            lastAlarmTimeMs = 0L,
+            snoozeUntilMs = 0L,
+            nowMs = night23,
+            timeZone = utc
+        )
+        assertTrue(veryLowNight.shouldNotify)
+        assertEquals(AlarmType.VERY_LOW, veryLowNight.type)
+
+        val veryHighNight = AlarmEvaluator.evaluate(
+            reading = GlucoseReading(265, night03, TrendArrow.RISING_FAST),
+            thresholds = nightCfg,
+            lastAlarmType = AlarmType.NONE,
+            lastAlarmTimeMs = 0L,
+            snoozeUntilMs = 0L,
+            nowMs = night03,
+            timeZone = utc
+        )
+        assertTrue(veryHighNight.shouldNotify)
+        assertEquals(AlarmType.VERY_HIGH, veryHighNight.type)
     }
 }

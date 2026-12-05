@@ -308,8 +308,12 @@ class GlucoseStore(context: Context) {
             putBoolean(KEY_ALARM_FAST_TREND, a.fastTrendAlert)
             putInt(KEY_ALARM_REPEAT_MIN, a.repeatMinutes)
             putBoolean(KEY_WATCH_FORWARD, a.watchForwardingEnabled)
+            putBoolean(KEY_EXTERNAL_BROADCAST, a.externalBroadcastEnabled)
             putInt(KEY_WATCH_PERIODIC_MIN, a.periodicWatchPushMinutes)
             putBoolean(KEY_MONITOR_ALL_PATIENTS, a.monitorAllPatients)
+            putBoolean(KEY_NIGHT_MODE_ENABLED, a.nightModeEnabled)
+            putInt(KEY_NIGHT_MODE_START, a.nightModeStartHour.coerceIn(0, 23))
+            putInt(KEY_NIGHT_MODE_END, a.nightModeEndHour.coerceIn(0, 23))
             putString(KEY_WATCH_STYLE, a.watchDisplayStyle.name)
             putInt(KEY_LOW_VIB_SEC, a.lowVibrateSeconds.coerceIn(0, 30))
             putInt(KEY_LOW_SND_SEC, a.lowSoundSeconds.coerceIn(0, 30))
@@ -571,6 +575,53 @@ class GlucoseStore(context: Context) {
     fun deleteCareEvent(eventId: String) {
         logManager.deleteCareEvent(eventId)
         _state.value = _state.value.copy(eventRevision = _state.value.eventRevision + 1)
+    }
+
+    @Synchronized
+    fun exportBackupJson(): String {
+        val cur = _state.value
+        return BackupCodec.encodeBackupJson(
+            config = cur.config,
+            profiles = cur.profiles.values.toList(),
+            events = logManager.getCareEvents(),
+            entries = logManager.getAllEntries()
+        )
+    }
+
+    data class RestoreSummary(
+        val success: Boolean,
+        val profilesRestored: Int,
+        val eventsRestored: Int,
+        val entriesRestored: Int,
+        val configRestored: Boolean
+    )
+
+    @Synchronized
+    fun restoreBackupOrCsv(rawText: String): RestoreSummary {
+        val cur = _state.value
+        val payload = BackupCodec.decodeBackupOrCsv(rawText, cur.config)
+            ?: return RestoreSummary(false, 0, 0, 0, false)
+
+        if (payload.config != null) {
+            updateConfig { payload.config }
+        }
+        for (prof in payload.profiles) {
+            upsertProfile(prof)
+        }
+        val (importedEntries, importedEvents) = logManager.importEntriesAndEvents(
+            entries = payload.entries,
+            events = payload.events
+        )
+        if (importedEvents > 0 || importedEntries > 0) {
+            _state.value = _state.value.copy(eventRevision = _state.value.eventRevision + 1)
+        }
+        return RestoreSummary(
+            success = true,
+            profilesRestored = payload.profiles.size,
+            eventsRestored = importedEvents,
+            entriesRestored = importedEntries,
+            configRestored = payload.config != null
+        )
     }
 
     @Synchronized
@@ -944,8 +995,12 @@ class GlucoseStore(context: Context) {
                 fastTrendAlert = prefs.getBoolean(KEY_ALARM_FAST_TREND, false),
                 repeatMinutes = prefs.getInt(KEY_ALARM_REPEAT_MIN, 15),
                 watchForwardingEnabled = prefs.getBoolean(KEY_WATCH_FORWARD, true),
+                externalBroadcastEnabled = prefs.getBoolean(KEY_EXTERNAL_BROADCAST, false),
                 periodicWatchPushMinutes = prefs.getInt(KEY_WATCH_PERIODIC_MIN, 0),
                 monitorAllPatients = prefs.getBoolean(KEY_MONITOR_ALL_PATIENTS, true),
+                nightModeEnabled = prefs.getBoolean(KEY_NIGHT_MODE_ENABLED, false),
+                nightModeStartHour = prefs.getInt(KEY_NIGHT_MODE_START, 22).coerceIn(0, 23),
+                nightModeEndHour = prefs.getInt(KEY_NIGHT_MODE_END, 6).coerceIn(0, 23),
                 watchDisplayStyle = WatchDisplayStyle.entries.firstOrNull {
                     it.name == prefs.getString(KEY_WATCH_STYLE, WatchDisplayStyle.EMOJI_TILES.name)
                 } ?: WatchDisplayStyle.EMOJI_TILES,
@@ -1200,8 +1255,12 @@ class GlucoseStore(context: Context) {
         private const val KEY_ALARM_FAST_TREND = "alarm_fast_trend"
         private const val KEY_ALARM_REPEAT_MIN = "alarm_repeat_min"
         private const val KEY_WATCH_FORWARD = "watch_forward"
+        private const val KEY_EXTERNAL_BROADCAST = "alarm_external_broadcast"
         private const val KEY_WATCH_PERIODIC_MIN = "watch_periodic_min"
         private const val KEY_MONITOR_ALL_PATIENTS = "monitor_all_patients"
+        private const val KEY_NIGHT_MODE_ENABLED = "alarm_night_mode_enabled"
+        private const val KEY_NIGHT_MODE_START = "alarm_night_mode_start"
+        private const val KEY_NIGHT_MODE_END = "alarm_night_mode_end"
         private const val KEY_WATCH_STYLE = "watch_display_style"
         private const val KEY_LOW_VIB_SEC = "alarm_low_vib_sec"
         private const val KEY_LOW_SND_SEC = "alarm_low_snd_sec"

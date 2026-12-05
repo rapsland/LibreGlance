@@ -169,6 +169,7 @@ data class PersonProfile(
 enum class CareEventCategory(val labelDe: String) {
     MEAL("Mahlzeit / Snack"),
     DRINK("Getränk"),
+    INSULIN("Insulin"),
     ACTIVITY("Aktivität"),
     SLEEP("Schlaf")
 }
@@ -186,6 +187,8 @@ enum class CareEventTemplate(
     WATER(CareEventCategory.DRINK, "Wasser", "💧", "ml (optional)"),
     COFFEE(CareEventCategory.DRINK, "Kaffee", "☕", "ml (optional)"),
     TEA(CareEventCategory.DRINK, "Tee", "🍵", "ml (optional)"),
+    BOLUS_INSULIN(CareEventCategory.INSULIN, "Bolus-Insulin", "💉", "IE (optional)"),
+    BASAL_INSULIN(CareEventCategory.INSULIN, "Basal-Insulin", "🩺", "IE (optional)"),
     WALK(CareEventCategory.ACTIVITY, "Spaziergang", "🚶", "Dauer in Min"),
     WORKOUT(CareEventCategory.ACTIVITY, "Training / Sport", "🏃", "Dauer in Min"),
     CYCLING(CareEventCategory.ACTIVITY, "Radfahren", "🚴", "Dauer in Min"),
@@ -215,6 +218,7 @@ data class CareEvent(
                 else -> when (template.category) {
                     CareEventCategory.MEAL -> "${amountValue}g KH"
                     CareEventCategory.DRINK -> "${amountValue} ml"
+                    CareEventCategory.INSULIN -> "${amountValue} IE"
                     CareEventCategory.ACTIVITY, CareEventCategory.SLEEP -> "${amountValue} Min"
                 }
             }
@@ -304,8 +308,12 @@ data class AlarmThresholds(
     val fastTrendAlert: Boolean = false,
     val repeatMinutes: Int = 15,
     val watchForwardingEnabled: Boolean = true,
+    val externalBroadcastEnabled: Boolean = false,
     val periodicWatchPushMinutes: Int = 0, // 0 = off; supports 5, 10, 15, 30 min automatic push to Watch
     val monitorAllPatients: Boolean = true,
+    val nightModeEnabled: Boolean = false,
+    val nightModeStartHour: Int = 22,
+    val nightModeEndHour: Int = 6,
     val watchDisplayStyle: WatchDisplayStyle = WatchDisplayStyle.EMOJI_TILES,
     val lowVibrateSeconds: Int = 10,
     val lowSoundSeconds: Int = 5,
@@ -543,6 +551,48 @@ object ChartTimeScale {
         val fmt = SimpleDateFormat("HH:mm", Locale.GERMANY)
         fmt.timeZone = timeZone
         return fmt.format(Date(timestampMs))
+    }
+
+    /**
+     * Auto-scales Y-axis bounds to +/- 20 mg/dL around the plotted curve.
+     */
+    fun computeAutoYBounds(
+        points: List<GlucosePoint>,
+        paddingMgDl: Float = 20f
+    ): Pair<Float, Float> {
+        if (points.isEmpty()) return Y_AXIS_MIN_MG_DL to Y_AXIS_MAX_MG_DL
+        val rawMin = points.minOf { it.mgDl }.toFloat() - paddingMgDl
+        val rawMax = points.maxOf { it.mgDl }.toFloat() + paddingMgDl
+        val minVal = rawMin.coerceAtLeast(30f)
+        val maxVal = rawMax.coerceAtLeast(minVal + 20f)
+        return minVal to maxVal
+    }
+
+    /**
+     * Generates clean rounded Y-axis tick labels inside [minMgDl, maxMgDl].
+     */
+    fun computeAutoYTicks(minMgDl: Float, maxMgDl: Float): List<Int> {
+        val span = (maxMgDl - minMgDl).coerceAtLeast(20f)
+        val step = when {
+            span <= 65f -> 10
+            span <= 115f -> 20
+            span <= 165f -> 25
+            else -> 50
+        }
+        val firstTick = kotlin.math.ceil((minMgDl / step).toDouble()).toInt() * step
+        val ticks = ArrayList<Int>(6)
+        var t = firstTick
+        while (t <= maxMgDl.toInt()) {
+            ticks.add(t)
+            t += step
+        }
+        if (ticks.size < 2) {
+            ticks.clear()
+            ticks.add(minMgDl.roundToInt())
+            ticks.add(((minMgDl + maxMgDl) / 2f).roundToInt())
+            ticks.add(maxMgDl.roundToInt())
+        }
+        return ticks
     }
 }
 

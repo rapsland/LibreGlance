@@ -14,7 +14,9 @@ import androidx.core.content.ContextCompat
 import com.libreglance.app.LibreGlanceApp
 import com.libreglance.app.alarm.AlarmEvaluator
 import com.libreglance.app.alarm.NotificationHelper
+import com.libreglance.app.data.ExternalGlucoseBroadcaster
 import com.libreglance.app.data.LibreLinkUpClient
+import com.libreglance.app.data.WatchHubBroadcaster
 import com.libreglance.app.model.ConnectionState
 import com.libreglance.app.model.GlucosePoint
 import com.libreglance.app.model.GlucoseReading
@@ -168,6 +170,7 @@ class GlucoseSyncService : Service() {
 
         if (cfg.demoMode) {
             val refreshedState = store.currentState()
+            WatchHubBroadcaster.broadcastState(this, refreshedState)
             NotificationHelper.updateLiveNotification(this, refreshedState)
             WidgetUpdater.updateAllWidgets(this)
             return
@@ -271,6 +274,16 @@ class GlucoseSyncService : Service() {
 
         evaluateAlarmsAndWatchPush(System.currentTimeMillis())
         val updatedState = store.currentState()
+        if (updatedState.config.alarms.externalBroadcastEnabled) {
+            updatedState.latestReading?.let { latest ->
+                ExternalGlucoseBroadcaster.broadcastReading(
+                    context = this,
+                    reading = latest,
+                    patientName = updatedState.config.patientName
+                )
+            }
+        }
+        WatchHubBroadcaster.broadcastState(this, updatedState)
         NotificationHelper.updateLiveNotification(this, updatedState)
         WidgetUpdater.updateAllWidgets(this)
     }

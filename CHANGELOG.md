@@ -2,6 +2,31 @@
 
 Alle wichtigen Änderungen an **LibreGlance** werden in dieser Datei dokumentiert.
 
+## [1.12.0] - 2026-11-29
+
+### Neu
+- **BeyondGlance Watch Companion Integration (`WatchHubBroadcaster` / `WatchHubSyncReceiver`)**: Überträgt aktuelle Blutzuckerwerte, Trendpfeil, Delta, Zielbereiche sowie die 3-Stunden-Verlaufsbalken direkt an die *BeyondGlance Watch*-App (`de.rapsland.huaweiwatch`) für die Huawei Watch GT 2 Pro – inklusive Sofort-Antwort auf manuelle Sync-Anfragen der Uhr.
+
+## [1.11.0] - 2026-11-29
+
+### Neu
+- **SQLite-Datenbank statt Voll-CSV-Neuschreiben**: Alle Glukose-Messwerte und Tagebuch-Einträge werden ab sofort transaktional und indiziert in einer schlanken lokalen SQLite-Datenbank (`libreglance_log.db` im WAL-Modus, ohne zusätzliche Bibliotheken) gespeichert. Bestehende `glucose_log.csv` & `events_log.csv` werden beim Start automatisch einmalig migriert.
+- **AGP-Tagesprofil (00–24 Uhr) & %CV (Variationskoeffizient)**: Im Tab *Analyse* sowie im PDF-Arztbericht werden jetzt zusätzlich **%CV** (mit klinischem Ziel `≤ 36%`) und bei Mehrtagesdaten ein vollständiges **Ambulantes Glukoseprofil (Median, 25–75% & 5–95% Perzentilband)** dargestellt.
+- **Optionale Insulin-Einträge (Bolus / Basal)**: Im Tagebuch lassen sich jetzt **Bolus-Insulin** (`💉 IE`) und **Basal-Insulin** (`🩺 IE`) als Vorlage direkt mit Notiz erfassen, auf dem Verlauf markieren und inkl. **3-Stunden-Wirkungsanalyse** auswerten.
+- **xDrip+ / GlucoDataHandler Broadcast-Brücke**: Optionaler Schalter unter *Alarme & Uhr → Weitere Alarm-Optionen* sendet neue Messwerte lokal via Android-Intent (`com.eveningoutpost.dexdrip.BgEstimate`) an kompatible Watchfaces und Drittanbieter-Apps.
+- **Portables App-Backup & Restore (JSON / CSV)**: Unter *Libre 3 → Datensicherung & Umzug* lassen sich Profile, Alarm-Schwellenwerte, Tagebuch und gesamte Messwert-Historie als JSON-Backup sichern oder aus Backup/CSV wiederherstellen (ohne LibreLinkUp-Passwörter im Klartext zu exportieren).
+
+## [1.10.0] - 2026-11-28
+
+### Neu
+- **Nachtmodus (22:00–06:00)**: Optional aktivierbar unter *Alarme & Uhr* und *Libre 3* – unterdrückt nachts normale Smartwatch-Pushes und Vorwarnungen (*Niedrig*, *Hoch*, *Trend*, *Signalverlust*) und sendet ausschließlich dringende Alarme (**Sehr niedrig** & **Sehr hoch**).
+- **Einklappbare Sektionen unter „Alarme & Uhr“**: Alle Bereiche (*Smartwatch & Schnelltests*, *Watch-Automatik & Nachtmodus*, *Weitere Alarm-Optionen*, *Alarm-Grenzwerte*, *Watch-Vibration & Handy-Ton*) lassen sich einzeln ein- und ausklappen und zeigen im zugeklappten Zustand eine kompakte Status-Zusammenfassung.
+
+### Geändert
+- **Übersicht-Diagramm mit automatischer Y-Skalierung (± 20)**: Passt die Y-Achse dynamisch auf `Min − 20` bis `Max + 20` des sichtbaren Verlaufs an.
+- **Einzeilige Zeitraum-Leiste**: Die Zeitraum-Auswahl (`24 Std`, `12 Std`, `6 Std`, `3 Std`, `1 Std` bzw. Widget `24h–1h`) sitzt jetzt kompakt in einer einzigen Zeile.
+- **Zentrierter aktueller Blutzuckerwert & klare Gruppierung**: Wert, Trend, Delta und Sensor-Laufzeit sind zentriert und durch dünne Trennlinien sauber von Grafik und Aktions-Buttons getrennt.
+
 ## [1.9.0] - 2026-11-26
 
 ### Neu

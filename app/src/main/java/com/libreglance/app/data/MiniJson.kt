@@ -40,17 +40,18 @@ object MiniJson {
         return sb.toString()
     }
 
-    fun encodeObject(fields: Map<String, Any?>): String {
-        return fields.entries.joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
-            val encodedVal = when (v) {
-                null -> "null"
-                is String -> escapeString(v)
-                is Number, is Boolean -> v.toString()
-                else -> escapeString(v.toString())
-            }
-            "${escapeString(k)}:$encodedVal"
+    fun encodeValue(value: Any?): String = when (value) {
+        null -> "null"
+        is String -> escapeString(value)
+        is Number, is Boolean -> value.toString()
+        is Map<*, *> -> value.entries.joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
+            "${escapeString(k.toString())}:${encodeValue(v)}"
         }
+        is Iterable<*> -> value.joinToString(prefix = "[", postfix = "]", separator = ",") { encodeValue(it) }
+        else -> escapeString(value.toString())
     }
+
+    fun encodeObject(fields: Map<String, Any?>): String = encodeValue(fields)
 
     private class Parser(private val s: String) {
         private var pos = 0
@@ -203,4 +204,5 @@ fun Map<String, Any?>.arr(key: String): List<Any?>? = this[key] as? List<Any?>
 fun Map<String, Any?>.str(key: String): String? = this[key] as? String
 fun Map<String, Any?>.intVal(key: String): Int? = (this[key] as? Number)?.toInt()
 fun Map<String, Any?>.longVal(key: String): Long? = (this[key] as? Number)?.toLong()
+fun Map<String, Any?>.doubleVal(key: String): Double? = (this[key] as? Number)?.toDouble()
 fun Map<String, Any?>.boolVal(key: String): Boolean? = this[key] as? Boolean

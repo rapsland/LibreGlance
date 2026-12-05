@@ -54,7 +54,9 @@ fun SetupScreen(
     onRemoveAccount: (String) -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
     onSelectPatient: (String) -> Unit,
-    onResetSession: (String?) -> Unit
+    onResetSession: (String?) -> Unit,
+    onExportBackup: () -> Unit = {},
+    onImportBackupOrCsv: () -> Unit = {}
 ) {
     val cfg = state.config
     val accounts = cfg.effectiveAccounts()
@@ -464,6 +466,49 @@ fun SetupScreen(
                 onUpdateConfig { c -> c.copy(alarms = transform(c.alarms)) }
             }
         )
+
+        // Portable Backup & Restore Card (JSON / CSV)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = SurfaceCard)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Datensicherung & Umzug (JSON / CSV)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AccentCyan
+                )
+                Text(
+                    text = "Sichert Profile, Alarme, Tagebuch & Messwert-Historie aus der SQLite-Datenbank (ohne LibreLinkUp-Passwörter).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onExportBackup,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Backup sichern")
+                    }
+                    OutlinedButton(
+                        onClick = onImportBackupOrCsv,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Importieren")
+                    }
+                }
+            }
+        }
 
         // App Version & Info Card
         Card(

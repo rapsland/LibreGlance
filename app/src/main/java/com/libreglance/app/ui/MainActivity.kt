@@ -145,6 +145,57 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val createBackupLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            if (uri == null) return@registerForActivityResult
+            lifecycleScope.launch {
+                val resultMsg = withContext(Dispatchers.IO) {
+                    try {
+                        val json = LibreGlanceApp.instance.store.exportBackupJson()
+                        contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                            it.write(json)
+                        }
+                        "Backup erfolgreich gespeichert ✓"
+                    } catch (ex: Exception) {
+                        "Backup fehlgeschlagen: ${ex.message}"
+                    }
+                }
+                Toast.makeText(this@MainActivity, resultMsg, Toast.LENGTH_LONG).show()
+            }
+        }
+
+    private val importBackupLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            lifecycleScope.launch {
+                val summary = withContext(Dispatchers.IO) {
+                    try {
+                        val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                            it.readText()
+                        }.orEmpty()
+                        LibreGlanceApp.instance.store.restoreBackupOrCsv(raw)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                if (summary != null && summary.success) {
+                    WidgetUpdater.updateAllWidgets(this@MainActivity)
+                    NotificationHelper.updateLiveNotification(this@MainActivity, LibreGlanceApp.instance.store.currentState())
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Importiert: ${summary.entriesRestored} Messwerte, ${summary.eventsRestored} Einträge, ${summary.profilesRestored} Profile ✓",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Datei konnte nicht importiert werden (erwartet LibreGlance JSON-Backup oder CSV).",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (!granted) {
@@ -527,6 +578,13 @@ class MainActivity : ComponentActivity() {
                         onResetSession = { accountId ->
                             store.clearSession(accountId)
                             Toast.makeText(this@MainActivity, "Sitzung zurückgesetzt", Toast.LENGTH_SHORT).show()
+                        },
+                        onExportBackup = {
+                            val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.GERMANY).format(Date())
+                            createBackupLauncher.launch("LibreGlance_Backup_$stamp.json")
+                        },
+                        onImportBackupOrCsv = {
+                            importBackupLauncher.launch(arrayOf("application/json", "text/csv", "text/comma-separated-values", "text/plain", "*/*"))
                         }
                     )
                 }
