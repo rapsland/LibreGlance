@@ -4,6 +4,15 @@
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="screenshots/Screenshot_2026-12-06-14-34-06-536_com.libreglance.app-edit.jpg" alt="LibreGlance Screenshot 1" width="300" />
+  <img src="screenshots/Screenshot_2026-12-06-14-34-30-084_com.libreglance.app-edit.jpg" alt="LibreGlance Screenshot 2" width="300" />
+</p>
+
+---
+
 ## Hauptfunktionen
 
 - **Minimalistisch & Schnell**: Keine Drittanbieter-HTTP- oder Datenbank-Bibliotheken – direkter LibreLinkUp-HTTPS-Client (Protokoll v4.17.0+, automatische Regions-Weiterleitung `de`/`eu`/`eu2`/`us`, `Account-Id` SHA-256 Header, automatisches `minimumVersion`-Self-Healing bei HTTP 403, Status-4-TOU/PP-Bestätigung) und schlanke native **Android-SQLite (WAL)**-Langzeitdatenbank.
