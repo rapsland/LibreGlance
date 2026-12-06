@@ -51,9 +51,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.libreglance.app.data.AgpBucket
+import com.libreglance.app.data.ClinicalSeverity
 import com.libreglance.app.data.GlucoseLogAnalytics
 import com.libreglance.app.data.GlucoseLogEntry
 import com.libreglance.app.data.GlucoseLogManager
+import com.libreglance.app.data.MedicalAnalysisEngine
+import com.libreglance.app.data.MedicalReportSummary
 import com.libreglance.app.model.AlarmThresholds
 import com.libreglance.app.model.AppState
 import com.libreglance.app.model.CareEvent
@@ -79,6 +82,7 @@ import kotlin.math.roundToInt
 private enum class AnalyzeRange(val label: String, val durationMs: Long?) {
     DAY_REWIND("Tag für Tag", null),
     DAYS_7("7 Tage", 7L * 24L * 3_600_000L),
+    DAYS_14("14 Tage", 14L * 24L * 3_600_000L),
     DAYS_30("30 Tage", 30L * 24L * 3_600_000L),
     ALL("Alles", null)
 }
@@ -157,6 +161,7 @@ fun AnalyzeScreen(
     val (windowStartMs, windowEndMs) = when (selectedRange) {
         AnalyzeRange.DAY_REWIND -> activeDayStartMs to activeDayEndMs
         AnalyzeRange.DAYS_7 -> (now - 7L * 24L * 3_600_000L) to now
+        AnalyzeRange.DAYS_14 -> (now - 14L * 24L * 3_600_000L) to now
         AnalyzeRange.DAYS_30 -> (now - 30L * 24L * 3_600_000L) to now
         AnalyzeRange.ALL -> null to null
     }
@@ -184,6 +189,15 @@ fun AnalyzeScreen(
 
     val stats = remember(entries, personThresholds) {
         GlucoseLogAnalytics.computeStats(entries, personThresholds)
+    }
+    val medicalSummary = remember(entries, events, personThresholds, unit, activeProfile) {
+        MedicalAnalysisEngine.analyze(
+            entries = entries,
+            thresholds = personThresholds,
+            unit = unit,
+            profile = activeProfile,
+            events = events
+        )
     }
     val agpBuckets = remember(entries, selectedRange) {
         val st = stats
@@ -377,6 +391,88 @@ fun AnalyzeScreen(
                         color = TextMuted
                     )
                 }
+            }
+        }
+
+        // 1b. Prominent Medical PDF Report & CSV Export Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceElevated)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Medizinischer PDF-Arztbericht & Export",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AccentCyan
+                    )
+                    Text(
+                        text = "Erstellt einen detaillierten mehrseitigen Arztbericht für „$effectiveRangeLabel“ mit klinischer Bewertung, 5-Zonen-TIR, GMI, %CV, Hypo-/Hyper-Episoden, Verlaufskurve, AGP-Profil, Tagesübersicht & Tagebuch.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onExportPdfSave(entries, events, activeProfile, personLabel, effectiveRangeLabel)
+                            },
+                            enabled = entries.isNotEmpty() || events.isNotEmpty(),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("PDF speichern")
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                onSharePdf(entries, events, activeProfile, personLabel, effectiveRangeLabel)
+                            },
+                            enabled = entries.isNotEmpty() || events.isNotEmpty(),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("PDF teilen")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onExportCsvSave(entries, events, personLabel) },
+                            enabled = entries.isNotEmpty() || events.isNotEmpty(),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("CSV speichern")
+                        }
+                        OutlinedButton(
+                            onClick = { onShareCsv(entries, events, personLabel) },
+                            enabled = entries.isNotEmpty() || events.isNotEmpty(),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("CSV teilen")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1c. Detailed Medical Summary Card (Live In-App Clinical Assessment)
+        if (medicalSummary != null) {
+            item {
+                MedicalSummaryCard(
+                    summary = medicalSummary,
+                    unit = unit,
+                    lowMgDl = personThresholds.lowMgDl,
+                    highMgDl = personThresholds.highMgDl
+                )
             }
         }
 
@@ -730,76 +826,6 @@ fun AnalyzeScreen(
                             modifier = Modifier.height(30.dp)
                         ) {
                             Text("✕", color = GlucoseRed, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-        }
-
-        // 6. Export Card (CSV / PDF)
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = SurfaceElevated)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Bericht exportieren (PDF / CSV)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AccentCyan
-                    )
-                    Text(
-                        text = "Exportiert Glukose-Log, persönliche Profil-Kriterien sowie Mahlzeiten, Getränke, Bewegung & Schlafzyklen als PDF-Arztbericht oder CSV-Tabelle.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                onExportPdfSave(entries, events, activeProfile, personLabel, effectiveRangeLabel)
-                            },
-                            enabled = entries.isNotEmpty() || events.isNotEmpty(),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("PDF speichern")
-                        }
-                        FilledTonalButton(
-                            onClick = { onExportCsvSave(entries, events, personLabel) },
-                            enabled = entries.isNotEmpty() || events.isNotEmpty(),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("CSV speichern")
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                onSharePdf(entries, events, activeProfile, personLabel, effectiveRangeLabel)
-                            },
-                            enabled = entries.isNotEmpty() || events.isNotEmpty(),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("PDF teilen")
-                        }
-                        OutlinedButton(
-                            onClick = { onShareCsv(entries, events, personLabel) },
-                            enabled = entries.isNotEmpty() || events.isNotEmpty(),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("CSV teilen")
                         }
                     }
                 }
@@ -1472,6 +1498,177 @@ private fun AgpProfileChart(
                     xLabelPaint
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun MedicalSummaryCard(
+    summary: MedicalReportSummary,
+    unit: com.libreglance.app.model.GlucoseUnit,
+    lowMgDl: Int,
+    highMgDl: Int
+) {
+    val gradeColor = when {
+        summary.stats.veryLowPct >= 1.0 || summary.tbrTotalPct >= 4.0 -> GlucoseRed
+        summary.stats.inRangePct >= summary.targetTirPercent && summary.stats.cvPercent <= 36.0 -> GlucoseGreen
+        else -> GlucoseAmber
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceCard)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Medizinische Zusammenfassung",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = AccentCyan
+            )
+
+            // Clinical Overall Grade Banner
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(gradeColor.copy(alpha = 0.14f))
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+            ) {
+                Text(
+                    text = summary.overallGradeDe,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = gradeColor
+                )
+            }
+
+            // Key Clinical Metrics Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SurfaceElevated)
+                        .padding(10.dp)
+                ) {
+                    Text("Median / IQR", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    Text(
+                        text = "${unit.formatValue(summary.medianMgDl)} ${unit.label}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = AccentCyan
+                    )
+                    Text(
+                        text = "${unit.formatValue(summary.p25MgDl)}–${unit.formatValue(summary.p75MgDl)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SurfaceElevated)
+                        .padding(10.dp)
+                ) {
+                    Text("Hypo-Episoden", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    Text(
+                        text = "${summary.hypoEpisodes.size}x",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (summary.hypoEpisodes.isEmpty()) GlucoseGreen else GlucoseRed
+                    )
+                    Text(
+                        text = "Nachts: ${summary.nocturnalHypoCount} · Stark: ${summary.severeHypoCount}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SurfaceElevated)
+                        .padding(10.dp)
+                ) {
+                    Text("Hyper-Episoden", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    Text(
+                        text = "${summary.hyperEpisodes.size}x",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (summary.hyperEpisodes.isEmpty()) GlucoseGreen else GlucoseAmber
+                    )
+                    Text(
+                        text = "Stark: ${summary.severeHyperCount} · ${summary.activeDays}d (~${summary.sensorCoveragePct.roundToInt()}%)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
+            }
+
+            // 5-Zone Distribution Legend
+            Text(
+                text = "5-Zonen (${unit.formatValue(lowMgDl)}–${unit.formatValue(highMgDl)} ${unit.label}): " +
+                    "Stark tief ${String.format(Locale.GERMANY, "%.1f", summary.stats.veryLowPct)}% · " +
+                    "Tief ${String.format(Locale.GERMANY, "%.1f", summary.stats.lowPct)}% · " +
+                    "Ziel ${summary.stats.inRangePct.roundToInt()}% · " +
+                    "Hoch ${String.format(Locale.GERMANY, "%.1f", summary.stats.highPct)}% · " +
+                    "Stark hoch ${String.format(Locale.GERMANY, "%.1f", summary.stats.veryHighPct)}%",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted
+            )
+
+            // Clinical Findings List
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                summary.findings.forEach { finding ->
+                    val badgeColor = when (finding.severity) {
+                        ClinicalSeverity.OK -> GlucoseGreen
+                        ClinicalSeverity.NOTICE -> GlucoseAmber
+                        ClinicalSeverity.WARNING -> GlucoseRed
+                    }
+                    val badgeLabel = when (finding.severity) {
+                        ClinicalSeverity.OK -> "OK"
+                        ClinicalSeverity.NOTICE -> "HINWEIS"
+                        ClinicalSeverity.WARNING -> "ACHTUNG"
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SurfaceElevated)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "[$badgeLabel] ${finding.title}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeColor
+                        )
+                        Text(
+                            text = finding.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "Hinweis: Automatische CGM-Auswertung zur ärztlichen Besprechung – ersetzt keine ärztliche Diagnose.",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted
+            )
         }
     }
 }

@@ -1,4 +1,4 @@
-# LibreGlance – Lightweight FreeStyle Libre 3 Widget & Smartwatch Companion (`v1.12.0`)
+# LibreGlance – Lightweight FreeStyle Libre 3 Widget & Smartwatch Companion (`v1.13.0`)
 
 **LibreGlance** ist eine extrem schlanke Android-Zusatz-App für **FreeStyle Libre 3** (über LibreLinkUp), mit der du deinen aktuellen Blutzuckerwert, Trendpfeil, Delta und 24-Stunden-Verlauf direkt auf dem Android-Startbildschirm, dem Sperrbildschirm, in der Statusleiste sowie auf deiner **Smartwatch** ablesen kannst – **ohne die FreeStyle Libre 3 App öffnen zu müssen**.
 
@@ -24,7 +24,7 @@
 - **Analyse-Tab, Tages-Rückspuler, Profile & Tagebuch (CSV / PDF)**:
   - **Individuelle Profile & Analyse-Kriterien pro Person**: Eigene Zielbereiche & Vorlagen (*Standard*, *Senioren*, *Streng/Sport*, *Schwangerschaft*, *Individuell*) + Erstellen eigener Profile.
   - **Tagebuch (inkl. Insulin) & Huawei Smartwatch Sync**: Vorlagen für *Frühstück, Mittagessen, Abendessen, Snack*, *Getränke (Wasser/Kaffee/Tee)*, *Bolus-/Basal-Insulin (IE)* & *Aktivitäten* + Import von **Bewegungsprofil & Schlafzyklen (Tief/Leicht/REM)** aus **Huawei Health** via Android Health Connect – direkt auf der Kurve sichtbar inkl. Blutzucker-Reaktion.
-  - **AGP-Tagesprofil, %CV & Tag-für-Tag Rückspulen**: Beliebige vergangene Tage per Slider & Schnellwahl zurückspulen, **AGP (00–24 Uhr)** mit Perzentilbändern, **%CV (≤ 36%)**, 4-Phasen-Tagesmuster, CSV-/PDF-Arztbericht sowie portables JSON-Backup & Restore.
+  - **Medizinische Analyse, AGP-Tagesprofil & PDF-Arztbericht**: Klinische Live-Zusammenfassung im Tab *Analyse* und mehrseitiger PDF-Arztbericht mit **5-Zonen-TIR** (ATTD/AGP-Standard), **Median & IQR**, **GMI**, **%CV (≤ 36%)**, **Sensor-Abdeckung (%)**, **Hypo-/Hyperglykämie-Episodenerkennung** (inkl. nächtlicher Hypos `00–06 Uhr`), **AGP (00–24 Uhr)** mit Perzentilbändern, **4-Phasen-Tagesmuster** (inkl. Dawn-Erkennung), **14-Tage-/30-Tage-/Tag-für-Tag-Rückspulen**, CSV-Export sowie portablem JSON-Backup & Restore.
   - **xDrip+ / GlucoDataHandler Broadcast (optional)**: Leitet neue Messwerte lokal via Android-Intent (`BgEstimate`) an Drittanbieter-Watchfaces & Apps weiter.
 - **Statusleisten- & Sperrbildschirm-Livewert**: Zeigt den aktuellen Blutzuckerwert direkt als Zahl oben in der Android-Statusleiste (`IMPORTANCE_LOW`, `setOngoing(true)`, `setLocalOnly(true)` → weckt die Smartwatch nicht im Minutentakt).
 - **Smartwatch-Alarme & Push-Benachrichtigungen**:

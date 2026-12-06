@@ -123,25 +123,33 @@ class MainActivity : ComponentActivity() {
             val entries = pendingPdfExportEntries
             val events = pendingPdfExportEvents
             val prof = pendingPdfProfile
+            val personLabel = pendingPdfPersonLabel
+            val rangeLabel = pendingPdfRangeLabel
             val store = LibreGlanceApp.instance.store
             val state = store.currentState()
             val thresholds = prof?.toAnalysisThresholds(state.config.alarms) ?: state.config.alarms
-            try {
-                contentResolver.openOutputStream(uri)?.use { out ->
-                    store.logManager.writePdfToStream(
-                        entries = entries,
-                        unit = state.config.unit,
-                        thresholds = thresholds,
-                        personLabel = pendingPdfPersonLabel,
-                        rangeLabel = pendingPdfRangeLabel,
-                        outputStream = out,
-                        profile = prof,
-                        events = events
-                    )
+            Toast.makeText(this, "PDF-Arztbericht wird erstellt…", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch {
+                val msg = withContext(Dispatchers.IO) {
+                    try {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            store.logManager.writePdfToStream(
+                                entries = entries,
+                                unit = state.config.unit,
+                                thresholds = thresholds,
+                                personLabel = personLabel,
+                                rangeLabel = rangeLabel,
+                                outputStream = out,
+                                profile = prof,
+                                events = events
+                            )
+                        }
+                        "PDF-Arztbericht erfolgreich gespeichert ✓"
+                    } catch (ex: Exception) {
+                        "PDF-Export fehlgeschlagen: ${ex.message}"
+                    }
                 }
-                Toast.makeText(this, "PDF-Bericht erfolgreich gespeichert ✓", Toast.LENGTH_SHORT).show()
-            } catch (ex: Exception) {
-                Toast.makeText(this, "PDF-Export fehlgeschlagen: ${ex.message}", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
             }
         }
 
@@ -613,36 +621,52 @@ class MainActivity : ComponentActivity() {
         val store = LibreGlanceApp.instance.store
         val cur = store.currentState()
         val thresholds = profile?.toAnalysisThresholds(cur.config.alarms) ?: cur.config.alarms
-        try {
-            val file = if (mimeType == "application/pdf") {
-                store.logManager.createExportPdfFile(
-                    entries = entries,
-                    unit = cur.config.unit,
-                    thresholds = thresholds,
-                    personLabel = personLabel,
-                    rangeLabel = rangeLabel,
-                    fileName = fileName,
-                    profile = profile,
-                    events = events
-                )
-            } else {
-                store.logManager.createExportCsvFile(
-                    entries = entries,
-                    unit = cur.config.unit,
-                    fileName = fileName,
-                    events = events
-                )
+        if (mimeType == "application/pdf") {
+            Toast.makeText(this, "PDF-Arztbericht wird erstellt…", Toast.LENGTH_SHORT).show()
+        }
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val file = if (mimeType == "application/pdf") {
+                        store.logManager.createExportPdfFile(
+                            entries = entries,
+                            unit = cur.config.unit,
+                            thresholds = thresholds,
+                            personLabel = personLabel,
+                            rangeLabel = rangeLabel,
+                            fileName = fileName,
+                            profile = profile,
+                            events = events
+                        )
+                    } else {
+                        store.logManager.createExportCsvFile(
+                            entries = entries,
+                            unit = cur.config.unit,
+                            fileName = fileName,
+                            events = events
+                        )
+                    }
+                    Result.success(file)
+                } catch (ex: Exception) {
+                    Result.failure(ex)
+                }
             }
-            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = mimeType
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "LibreGlance Glukose-Export ($personLabel)")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            result.onSuccess { file ->
+                try {
+                    val uri = FileProvider.getUriForFile(this@MainActivity, "${packageName}.fileprovider", file)
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = mimeType
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "LibreGlance Medizinischer Glukose-Bericht ($personLabel)")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(intent, "LibreGlance Bericht teilen"))
+                } catch (ex: Exception) {
+                    Toast.makeText(this@MainActivity, "Teilen fehlgeschlagen: ${ex.message}", Toast.LENGTH_LONG).show()
+                }
+            }.onFailure { ex ->
+                Toast.makeText(this@MainActivity, "Teilen fehlgeschlagen: ${ex.message}", Toast.LENGTH_LONG).show()
             }
-            startActivity(Intent.createChooser(intent, "LibreGlance Bericht teilen"))
-        } catch (ex: Exception) {
-            Toast.makeText(this, "Teilen fehlgeschlagen: ${ex.message}", Toast.LENGTH_LONG).show()
         }
     }
 

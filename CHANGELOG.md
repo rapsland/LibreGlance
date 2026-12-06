@@ -2,6 +2,12 @@
 
 Alle wichtigen Änderungen an **LibreGlance** werden in dieser Datei dokumentiert.
 
+## [1.13.0] - 2026-12-06
+
+### Neu
+- **Detaillierte medizinische Analyse & Zusammenfassung (`MedicalAnalysisEngine`)**: Neue klinische Auswertung direkt im Tab *Analyse* und auf Seite 1 des PDF-Arztberichts mit Gesamteinschätzung, **5-Zonen-CGM-Verteilung** (ATTD/AGP-Standard inkl. Zielvorgaben), **Median & IQR**, **Sensor-Abdeckung (%)**, automatischer **Hypo- & Hyperglykämie-Episodenerkennung** (inkl. nächtlicher Hypos `00–06 Uhr` und schwerer Episoden), **Tagesphasen- & Tagesübersichts-Tabellen**, **Morgenanstieg-/Dawn-Erkennung** sowie farblich markierten klinischen Hinweisen (`OK` / `HINWEIS` / `ACHTUNG`).
+- **Prominenter PDF-Arztbericht & 14-Tage-AGP-Zeitraum**: Der PDF-/CSV-Export steht jetzt direkt oben im Tab *Analyse* (inkl. neuem **14 Tage**-Standardzeitraum) und erstellt den mehrseitigen Arztbericht asynchron im Hintergrund (`Dispatchers.IO`) ohne UI-Ruckler.
+
 ## [1.12.0] - 2026-11-29
 
 ### Neu

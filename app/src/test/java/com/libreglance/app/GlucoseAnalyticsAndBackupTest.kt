@@ -1,9 +1,11 @@
 package com.libreglance.app
 
 import com.libreglance.app.data.BackupCodec
+import com.libreglance.app.data.ClinicalSeverity
 import com.libreglance.app.data.ExternalGlucoseBroadcaster
 import com.libreglance.app.data.GlucoseLogAnalytics
 import com.libreglance.app.data.GlucoseLogEntry
+import com.libreglance.app.data.MedicalAnalysisEngine
 import com.libreglance.app.model.AlarmThresholds
 import com.libreglance.app.model.AppConfig
 import com.libreglance.app.model.CareEvent
@@ -188,5 +190,50 @@ class GlucoseAnalyticsAndBackupTest {
 
         val reading = GlucoseReading(mgDl = 120, timestampMs = 1_700_000_000_000L, trend = TrendArrow.FALLING, deltaMgDl = -10)
         assertEquals(-2.0, ExternalGlucoseBroadcaster.slopePerMinuteFor(reading), 0.001)
+    }
+
+    @Test
+    fun medicalAnalysisEngineDetectsEpisodesPhasesAndFindings() {
+        val tz = TimeZone.getTimeZone("UTC")
+        val cal = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.DECEMBER, 1, 2, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val base = cal.timeInMillis
+        val entries = listOf(
+            // Nocturnal severe hypo episode at 02:00 - 02:15
+            GlucoseLogEntry(base, "p1", "Anna", 64),
+            GlucoseLogEntry(base + 5 * 60_000L, "p1", "Anna", 52),
+            GlucoseLogEntry(base + 15 * 60_000L, "p1", "Anna", 66),
+            // Morning stable values at 08:00 - 08:30
+            GlucoseLogEntry(base + 6 * 3_600_000L, "p1", "Anna", 112),
+            GlucoseLogEntry(base + 6 * 3_600_000L + 15 * 60_000L, "p1", "Anna", 118),
+            // Afternoon hyper episode at 14:00 - 14:30
+            GlucoseLogEntry(base + 12 * 3_600_000L, "p1", "Anna", 195),
+            GlucoseLogEntry(base + 12 * 3_600_000L + 15 * 60_000L, "p1", "Anna", 262),
+            GlucoseLogEntry(base + 12 * 3_600_000L + 30 * 60_000L, "p1", "Anna", 210),
+            // Next day stable values
+            GlucoseLogEntry(base + 24 * 3_600_000L + 9 * 3_600_000L, "p1", "Anna", 105),
+            GlucoseLogEntry(base + 24 * 3_600_000L + 10 * 3_600_000L, "p1", "Anna", 110)
+        )
+
+        val summary = MedicalAnalysisEngine.analyze(
+            entries = entries,
+            thresholds = AlarmThresholds(),
+            unit = GlucoseUnit.MG_DL,
+            timeZone = tz
+        )
+        assertNotNull(summary)
+        summary!!
+        assertEquals(2, summary.activeDays)
+        assertEquals(2, summary.dailySummaries.size)
+        assertEquals(1, summary.hypoEpisodes.size)
+        assertEquals(1, summary.nocturnalHypoCount)
+        assertEquals(1, summary.severeHypoCount)
+        assertEquals(1, summary.hyperEpisodes.size)
+        assertEquals(1, summary.severeHyperCount)
+        assertTrue(summary.phases.size >= 3)
+        assertTrue(summary.findings.any { it.severity == ClinicalSeverity.WARNING })
+        assertTrue(summary.overallGradeDe.contains("Hypoglykämie"))
     }
 }
